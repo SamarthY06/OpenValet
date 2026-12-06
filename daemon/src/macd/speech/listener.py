@@ -30,6 +30,7 @@ import contextlib
 import logging
 import math
 import re
+import statistics
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Coroutine
@@ -156,6 +157,7 @@ class _Capture:
     voiced: int = 0
     prob_sum: float = 0.0
     prob_max: float = 0.0
+    peak: float = 0.0  # loudest sample among the frames the VAD took for speech
     wall_hit: float = 0.0
     turn_fut: asyncio.Future[float] | None = None  # Smart Turn check in flight for the current pause
     turn_at: int = 0  # sample index at which its answer is applied
@@ -234,6 +236,8 @@ class ListenerImpl:
         self._tail_guard = _samples(lc.tail_guard_ms / 1000)
         self._barge_onset_frames = max(1, round(lc.barge_in_onset_ms / 20))
         self._barge_conf = lc.barge_in_min_confidence
+        self._level_margin = lc.barge_in_level_margin_db
+        self._voice_levels: deque[float] = deque(maxlen=8)  # peak dBFS of what was heard while Mac was silent
 
     # ------------------------------------------------------------------ public API
 
@@ -348,7 +352,20 @@ class ListenerImpl:
         sentences of them (live 2026-11-24: a full sentence, close to what Mac had just said). A
         capture that began while Mac was silent is not judged: it was good enough for the open
         window, and a quiet speaker must not lose the sentence because the reply started into it."""
-        return c.began == "item_start" or c.prob_max >= self._barge_conf
+        if c.began == "item_start":
+            return True
+        return c.prob_max >= self._barge_conf and not self._too_quiet(c)
+
+    def _usual_level(self) -> float | None:
+        """The speaker's usual peak level (dBFS): the median of what was last heard with Mac silent."""
+        return statistics.median(self._voice_levels) if self._voice_levels else None
+
+    def _too_quiet(self, c: _Capture) -> bool:
+        """Far quieter than the person who has been talking to Mac: its own voice leaking back
+        through echo cancelling, or someone across the room. The VAD can be sure of both."""
+        usual = self._usual_level()
+        return bool(self._level_margin > 0 and usual is not None and c.peak > 0
+                    and _dbfs(c.peak) < usual - self._level_margin)
 
     def _pause(self, c: _Capture) -> None:
         """BARGE_IN, straight onto the queue (not chained behind STT jobs): the pause must be instant."""
@@ -461,6 +478,8 @@ class ListenerImpl:
         c.voiced += is_speech
         c.prob_sum += prob
         c.prob_max = max(c.prob_max, prob)
+        if is_speech and frame.size:
+            c.peak = max(c.peak, float(np.abs(frame).max()))
         if idx >= c.end:  # frames already included via the pre-roll slice are skipped
             c.parts.append(frame.copy())
             c.end = idx + frame.shape[0]
@@ -676,6 +695,9 @@ class ListenerImpl:
         same_breath = c.woke and c.hit is not None and not c.capped and c.speech_start - c.hit.sample_index <= _samples(SAME_BREATH_S)
         # (no post-hit speech at all = the command was fused with the wake phrase: same breath)
         faint = c.barge and not self._confident(c)
+        if c.window is not WindowReason.SPEAKING and c.peak > 0 and c.voiced * FRAME_MS >= 300 \
+                and c.prob_max >= max(self._barge_conf, 0.9):
+            self._voice_levels.append(_dbfs(c.peak))  # Mac was silent: this is the person, at their level
         diag = self._capture_numbers(c, faint) if c.window is WindowReason.SPEAKING else None
         now = time.monotonic()
         # when the capture began, on the clock: `audio` is trimmed, and a pause that was waited out is not in it
@@ -700,6 +722,8 @@ class ListenerImpl:
             "capture_ms": round((c.end - c.start) * ms),
             "voiced_ms": c.voiced * FRAME_MS,
             "vad_max": round(c.prob_max, 3),
+            "voice_peak_dbfs": _dbfs(c.peak) if c.peak > 0 else None,
+            "usual_dbfs": self._usual_level(),
             "vad_mean": round(c.prob_sum / c.frames, 3) if c.frames else None,
             "probes": c.probes,
             "probe_heard": list(c.probe_heard),

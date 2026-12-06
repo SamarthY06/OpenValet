@@ -72,6 +72,12 @@ class ListenConfig:
     # voice always peaked at 0.98 or more; leaked echo and far voices, which STT still turned into
     # sentences, at 0.91 or less. A sound that began while Mac was silent is not judged. 0 switches it off.
     barge_in_min_confidence: float = 0.95
+    # How far below the speaker's own usual level (dB) a sound over Mac's speech may be and still
+    # count as them. Live 2026-12-07: echo of Mac's own voice that got past AEC reached 0.95 to 0.98
+    # on the VAD and was acted on as sentences nobody said; it peaked 30 to 40 dB under the
+    # speaker's voice. The usual level is learned from what is heard while Mac is silent; until
+    # something has been, this check is skipped. "stop" is the exception, as above. 0 switches it off.
+    barge_in_level_margin_db: float = 20.0
 
 
 @dataclass

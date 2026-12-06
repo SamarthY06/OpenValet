@@ -593,6 +593,7 @@ async def test_every_speaking_capture_logs_its_numbers_and_never_any_text():
         "source": "file", "aec": True, "barge": True, "paused": True, "faint": False, "began": "onset",
         "capture_ms": 3000,  # 0.3 s lead-in, 2 s of speech, 0.7 s of silence
         "voiced_ms": 2000, "vad_max": 1.0, "vad_mean": pytest.approx(0.73, abs=0.02),
+        "voice_peak_dbfs": -6.0, "usual_dbfs": None,
         "peak_dbfs": -6.0, "rms_dbfs": pytest.approx(-7.2, abs=0.1),
         "probes": 2, "probe_heard": ["none", "words"],
         "pause_after_ms": 760,  # second probe after 0.7 s of speech, applied 60 ms later
@@ -982,3 +983,42 @@ async def test_an_empty_push_to_talk_capture_still_ends_the_window():
     kinds, _, _ = await run(audio((0.5, 0.8), (2.5, 3.5)), wake_at=None, stt=SeqSTT("", "hello"),
                             before=lambda l: l.open_window(4.0, WindowReason.PTT))
     assert kinds == [K.SPEECH_START, K.NO_SPEECH]
+
+
+async def test_a_sound_far_quieter_than_the_speaker_is_faint_however_sure_the_vad_is():
+    """Live 2026-12-07: Mac's own voice came back through echo cancelling 30 to 40 dB under the
+    user's, the VAD was 0.95 to 0.98 sure of it, and Mac answered sentences nobody had said."""
+    cfg = Config()
+    cfg.listen.barge_in_level_margin_db = 10.0
+    stt = FakeSTT("and secretly take that on board here")
+
+    def before(times, usual):
+        return lambda l: (_speaking_aec()(l), l._voice_levels.extend(usual), times.append(_pause_times(l)))
+
+    # the speaker is usually at -6 dB; this is 12 dB under that, and the (fake) VAD is certain of it
+    times = []
+    kinds, events, _ = await run(audio((1.0, 3.0)) * 0.25, wake_at=None, stt=stt, cfg=cfg, before=before(times, [-6.0, -5.0, -7.0]))
+    assert kinds == [K.UTTERANCE] and events[0].utterance.faint and times[0] == []
+    # "stop" still gets through at that level
+    times = []
+    kinds, events, _ = await run(audio((1.0, 1.6)) * 0.25, wake_at=None, stt=FakeSTT("stop"), cfg=cfg, before=before(times, [-6.0]))
+    assert kinds == [K.BARGE_IN, K.UTTERANCE]
+    # the same sound from someone who always talks that quietly is them
+    times = []
+    kinds, events, _ = await run(audio((1.0, 3.0)) * 0.25, wake_at=None, stt=stt, cfg=cfg, before=before(times, [-18.0, -17.0]))
+    assert kinds == [K.BARGE_IN, K.UTTERANCE] and not events[1].utterance.faint
+    # nothing heard in silence yet: nothing to compare with, so the level is not judged
+    times = []
+    kinds, events, _ = await run(audio((1.0, 3.0)) * 0.25, wake_at=None, stt=stt, cfg=cfg, before=before(times, []))
+    assert kinds == [K.BARGE_IN, K.UTTERANCE] and not events[1].utterance.faint
+
+
+async def test_the_usual_level_is_learned_only_while_mac_is_silent():
+    seen = []
+    await run(audio((1.0, 2.0)), wake_at=None, stt=FakeSTT("what about tomorrow then"),
+              before=lambda l: (seen.append(l), l.open_window(3600, WindowReason.FOLLOWUP)))
+    assert seen[0]._voice_levels and seen[0]._usual_level() == pytest.approx(-6.0, abs=0.1)
+    seen = []
+    await run(audio((1.0, 3.0)), wake_at=None, stt=FakeSTT("wait that is wrong"), before=lambda l: (seen.append(l), _speaking_aec()(l)))
+    assert not seen[0]._voice_levels  # heard over Mac's own speech: not a measure of the person
+
