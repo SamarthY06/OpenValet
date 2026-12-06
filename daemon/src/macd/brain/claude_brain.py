@@ -143,6 +143,16 @@ CHROME_DOWN_NOTE = ("[System note: the Claude in Chrome browser extension is not
                     "Don't use mcp__claude-in-chrome tools.]\n")
 
 DRAIN_TIMEOUT_S = 10.0
+# Claude Code's interrupt stops everything the session runs, background agents included. While
+# one runs, a superseded reply is left to end by itself (it is no longer listened to and its
+# tools are refused) for this long before the interrupt is sent after all.
+SOFT_DRAIN_TIMEOUT_S = 20.0
+BACKGROUND_NOTE = (
+    "[System note: {n} you started in the background {verb} still running; the user speaking again did "
+    "not stop {it}. Decide from what they say now: leave {it} running, pass new requirements on with "
+    "SendMessage, or stop {it} with TaskStop if {it} no longer {serves} what they want. Do not start the "
+    "same job a second time.]\n"
+)
 QUIET_AFTER_STEER_S = 4.0  # a result arrived mid-steer: finish the turn if nothing follows
 CHROME_RECHECK_S = 60.0
 CONNECT_TIMEOUT_S = 60.0
@@ -219,6 +229,7 @@ class _Turn:
     interrupted: bool = False
     timed_out: bool = False
     drain_deadline: float | None = None
+    soft: bool = False  # draining without an interrupt, so background agents keep running
     quiet_deadline: float | None = None
     last_result: ResultMessage | None = None
     tools: dict[str, str] = field(default_factory=dict)
@@ -341,6 +352,7 @@ class ClaudeBrain:
         self._announce_fallback = on_resume_fallback == "status"
         self._max_turn_arg = max_turn_s
         self._bg_tasks: set[str] = set()  # background tasks the CLI reported as running
+        self._bg_note = False  # a reply was dropped while they ran: the next ask says they are still running
         self._wake_ok = False  # a task finished with no turn running: the CLI's next query is its own
         self._wakes = 0
         self._write_claude_md = write_claude_md
@@ -414,7 +426,8 @@ class ClaudeBrain:
         self.hook = PreToolHook(
             gate, self._current_turn, self.is_cancelled, self._memory_check,
             restrict=self._restrict, on_decision=self._on_hook_decision, desktop=self.desktop,
-            confirm_outward=lambda: self.cfg.brain.confirm_outward)
+            confirm_outward=lambda: self.cfg.brain.confirm_outward,
+            is_background=lambda agent_id: agent_id in self._bg_tasks)
         self.tools = MacTools(gate=gate, current_turn=self._current_turn, confirm_outward=lambda: self.cfg.brain.confirm_outward,
                               memory_check=self._memory_check, on_say=self._on_say,
                               on_confirm=self._on_confirm, pending_action=self.hook.pending_for,
@@ -1248,6 +1261,11 @@ class ClaudeBrain:
             prompt = CHROME_DOWN_NOTE + prompt
         if self.locked:
             prompt = LOCKED_NOTE + prompt
+        if self._bg_note and self._bg_tasks and cmd.turn_id > 0:
+            one = len(self._bg_tasks) == 1
+            prompt = BACKGROUND_NOTE.format(n="1 job" if one else f"{len(self._bg_tasks)} jobs", verb="is" if one else "are",
+                                            it="it" if one else "them", serves="serves" if one else "serve") + prompt
+        self._bg_note = False
         try:
             await self._client.query(prompt)
         except Exception as e:  # noqa: BLE001
@@ -1334,13 +1352,23 @@ class ClaudeBrain:
         # Not running: the inbox is FIFO, so any earlier Ask for this turn was handled already.
         self._cancelled.discard(cmd.turn_id)
 
-    async def _begin_interrupt(self, a: _Turn) -> None:
+    async def _begin_interrupt(self, a: _Turn, *, hard: bool = False) -> None:
         a.interrupted = True
         a.drain_deadline = self._clock() + DRAIN_TIMEOUT_S
         self._cancelled.add(a.turn_id)
         if self.gate.pending and self.gate.pending[0] == a.turn_id:
             self.gate.resolve(False)
         if self._client is None:
+            return
+        if self._bg_tasks and not hard and not a.timed_out:
+            # Live 2026-12-06: the user spoke over a reply twice and each interrupt killed the
+            # build running in the background. The reply is dropped here; the job is the model's
+            # to keep or stop once it has heard what the user says next.
+            a.soft = True
+            a.drain_deadline = self._clock() + SOFT_DRAIN_TIMEOUT_S
+            self._bg_note = True
+            log.info("brain: turn %d dropped without an interrupt; %d background task(s) keep running",
+                     a.turn_id, len(self._bg_tasks))
             return
         try:
             await asyncio.wait_for(self._client.interrupt(), 5)
@@ -1395,6 +1423,10 @@ class ClaudeBrain:
         if a.quiet_deadline is not None and now >= a.quiet_deadline and a.last_result is not None:
             log.info("brain: no messages after the steer's result; finishing turn %d", a.turn_id)
             await self._finish_turn(a, a.last_result)
+        elif a.soft and a.drain_deadline and now >= a.drain_deadline:
+            log.warning("brain: turn %d did not end by itself; interrupting (background tasks stop too)", a.turn_id)
+            a.soft = False
+            await self._begin_interrupt(a, hard=True)
         elif a.draining and a.drain_deadline and now >= a.drain_deadline:
             log.warning("brain: drain of turn %d timed out; reconnecting", a.turn_id)
             if not a.timed_out:

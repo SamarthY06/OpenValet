@@ -577,6 +577,87 @@ async def test_message_during_report_back_joins_it_and_never_kills_background_wo
     await brain.close()
 
 
+async def _until(cond: Any, msg: str = "") -> None:
+    for _ in range(200):
+        if cond():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"timed out: {msg}")
+
+
+async def test_speaking_over_a_reply_leaves_the_background_job_running(make) -> None:
+    """Live 2026-12-06: Mac started a build in the background, the user spoke again while the next
+    reply was being written, and the interrupt that dropped that reply killed the build. Twice."""
+    def r(c: MockClient, p: str) -> None:
+        if p == "build a simulator":
+            c.push(init(), _task_started("a1"), delta("Building it in the background."), result())
+        elif p == "so is this a loop":
+            c.push(delta("Yes, the order is"))  # still writing when the user goes on
+    brain = make(r, chat=True)
+    await brain.start()
+    await brain.ask(1, "build a simulator")
+    await collect(brain)
+    c = MockClient.instances[0]
+    await brain.ask(2, "so is this a loop")
+    await _until(lambda: brain._active is not None and brain._active.turn_id == 2 and c.queries[-1] == "so is this a loop")
+    await brain.interrupt(2)  # the orchestrator merges the request: cancel, then ask again
+    await brain.ask(3, "so is this a loop once we pick it")
+    await _until(lambda: brain._active is not None and brain._active.soft, "dropped without an interrupt")
+    assert c.interrupts == 0 and not c.disconnected and brain._bg_tasks == {"a1"}
+    # the dropped reply may not act any more, the job may
+    assert (await brain.hook(pre("Bash", {"command": "ls"}), "x"))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert await brain.hook({**pre("Bash", {"command": "ls"}), "agent_id": "a1"}, "y") == {}
+    assert (await brain.hook({**pre("Bash", {"command": "ls"}), "agent_id": "other"}, "z")) != {}
+    c.push(delta(" one, two."), result())  # the dropped reply ends by itself; nothing of it is heard
+    await _until(lambda: len(c.queries) == 3, "the next ask starts")
+    assert c.queries[2].startswith("[System note: 1 job you started in the background is still running")
+    assert c.queries[2].endswith("so is this a loop once we pick it") and "TaskStop" in c.queries[2]
+    c.push(delta("Yes."), result())
+    evs = await collect(brain) + await collect(brain)  # the dropped turn's end, then the new answer
+    assert [(e.turn_id, e.kind) for e in evs if e.kind == K.DONE] == [(2, K.DONE), (3, K.DONE)]
+    assert [e.text for e in evs if e.kind == K.TEXT and e.turn_id == 3] == ["Yes."]
+    assert not [e for e in evs if e.kind == K.TEXT and e.turn_id == 2 and "one, two" in e.text]
+    assert c.interrupts == 0 and brain._bg_tasks == {"a1"}
+    await brain.ask(4, "thanks")  # the note is said once, not on every ask
+    await _until(lambda: len(c.queries) == 4)
+    assert c.queries[3] == "thanks"
+    await brain.close()
+
+
+async def test_a_dropped_reply_that_will_not_end_is_interrupted_after_all(make, monkeypatch) -> None:
+    monkeypatch.setattr(cb, "SOFT_DRAIN_TIMEOUT_S", 0.05)
+
+    def r(c: MockClient, p: str) -> None:
+        if p == "build it":
+            c.push(init(), _task_started("a1"), delta("On it."), result())
+        elif p == "next":
+            c.push(delta("Well"))
+    brain = make(r, chat=True)
+    await brain.start()
+    await brain.ask(1, "build it")
+    await collect(brain)
+    c = MockClient.instances[0]
+    await brain.ask(2, "next")
+    await _until(lambda: brain._active is not None and brain._active.turn_id == 2 and c.queries[-1] == "next")
+    await brain.interrupt(2)
+    await _until(lambda: c.interrupts == 1, "the interrupt is sent once the wait is over")
+    assert brain._active is not None and not brain._active.soft
+    await brain.close()
+
+
+async def test_without_background_work_an_interrupt_is_sent_at_once(make) -> None:
+    def r(c: MockClient, p: str) -> None:
+        c.push(init(), delta("Well"))
+    brain = make(r, chat=True)
+    await brain.start()
+    await brain.ask(1, "hello")
+    c_wait = lambda: MockClient.instances and MockClient.instances[0].queries
+    await _until(c_wait)
+    await brain.interrupt(1)
+    await _until(lambda: MockClient.instances[0].interrupts == 1)
+    await brain.close()
+
+
 async def test_stop_everything_kills_background_agents_and_skips_the_handoff(make) -> None:
     """Owner, 2026-11-12: a hard stop must end the running turn AND every background agent AND the
     session, at once. A plain "stop" keeps background agents alive by design (the Job Hunt fix)."""

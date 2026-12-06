@@ -299,8 +299,10 @@ class PreToolHook:
                  restrict: Callable[[str], str | None] | None = None,
                  on_decision: Callable[[HookDecision], None] | None = None,
                  desktop: DesktopGuard | None = None,
-                 confirm_outward: Callable[[], bool] = lambda: True) -> None:
+                 confirm_outward: Callable[[], bool] = lambda: True,
+                 is_background: Callable[[str], bool] | None = None) -> None:
         self.gate = gate
+        self.is_background = is_background  # (agent id) -> it is a background job that is still running
         self.confirm_outward = confirm_outward  # False: outward actions are the model's judgement
         self.current_turn = current_turn
         self.is_cancelled = is_cancelled
@@ -331,9 +333,13 @@ class PreToolHook:
             except Exception:
                 log.exception("hook on_decision callback failed")
 
-    def decide(self, name: str, tool_input: dict[str, Any], tool_use_id: str = "") -> tuple[bool, str]:
+    def decide(self, name: str, tool_input: dict[str, Any], tool_use_id: str = "",
+               agent_id: str = "") -> tuple[bool, str]:
         turn = self.current_turn()
-        if self.is_cancelled(turn):
+        # A background agent outlives the request that started it: cancelling that request (the
+        # user spoke again) is not cancelling the job. Every other check below still applies to it.
+        background = bool(agent_id and self.is_background and self.is_background(agent_id))
+        if self.is_cancelled(turn) and not background:
             d = GateDecision("allow", "cancelled", REASON_CANCELLED)
             self._record(turn, name, tool_use_id, False, d, REASON_CANCELLED)
             return False, REASON_CANCELLED
@@ -393,7 +399,8 @@ class PreToolHook:
         tuid = tool_use_id or str(input_data.get("tool_use_id", ""))
         try:
             turn = self.current_turn()
-            allowed, reason = self.decide(name, tool_input, tuid)  # F1: the verdict comes first
+            allowed, reason = self.decide(name, tool_input, tuid,  # F1: the verdict comes first
+                                          str(input_data.get("agent_id") or ""))
             if allowed and self.desktop is not None and is_desktop_tool(name):
                 allowed, reason = await self._wait_desktop(turn, name, tuid)
         except Exception:  # fail closed (and the matcher's on_failure="block" backs this up)
