@@ -1111,7 +1111,7 @@ async def test_second_confirm_while_pending_is_ignored(rig: Rig) -> None:
     tid = await _confirm(rig)
     rig.inject(BrainEventKind.CONFIRM, tid, text="Another thing")
     await asyncio.sleep(0.05)
-    assert sum(1 for e in rig.events if e.get("kind") == "confirm") == 1
+    assert sum(1 for e in rig.events if e["event"] == "transcript" and e.get("kind") == "confirm") == 1
     assert rig.orch.metrics.counters["confirms"] == 1
 
 

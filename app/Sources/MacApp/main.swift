@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var power: Power!
     var statusBar: StatusBar!
     var hud: HUDController!
+    var board: BoardWindow!
+    private var boardFetchPending = false
+    private var boardFetchAgain = false
     var hotkey: Hotkey?
     lazy var onboarding = OnboardingWindow(perms: perms, model: model)
     lazy var phone = PhonePanel(model: model)
@@ -25,6 +28,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         openVoicePanel: { [weak self] in self?.voice.show() },
         resetConversation: { [weak self] in self?.control.send("reset") },
         voiceReset: { [weak self] in self?.control.send("voice_reset") }))
+
+    /// Ask the daemon what is on the board: on every connect (the daemon takes this as "the app is
+    /// here", whether or not the window is open), when a revision does not follow, and when the
+    /// window opens. One request at a time. A failed one is tried once more, so a daemon that has
+    /// just started again is not left showing the board from before; one without a board answers
+    /// with an error both times.
+    func fetchBoard(retry: Bool = false) {
+        guard !boardFetchPending else { boardFetchAgain = true; return }
+        boardFetchAgain = false
+        boardFetchPending = control.send("board_get") { [weak self] ok, data, _ in
+            guard let self else { return }
+            self.boardFetchPending = false
+            if ok {
+                self.model.loadBoard(data)
+            } else if !retry {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.control.isConnected else { return }
+                        self.fetchBoard(retry: true)
+                    }
+                }
+                return
+            }
+            if self.boardFetchAgain { self.fetchBoard() }   // asked again while this answer was on its way
+        }
+    }
 
     /// The window to show for "open Mac": Meet Mac on first run, Settings afterwards.
     func showMainWindow() {
@@ -37,12 +66,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         power = Power(audio: audio, control: control, model: model)
         hud = HUDController(model: model)
+        board = BoardWindow(model: model)  // no window or web view until it opens
+        model.fetchBoard = { [weak self] in self?.fetchBoard() }
         statusBar = StatusBar(model: model, actions: .init(
             talk: { [weak self] in self?.talk() },
             togglePower: { [weak self] in self?.setPower(on: self?.model.off ?? false) },
             toggleMute: { [weak self] in self?.toggleMute() },
             stop: { [weak self] in self?.control.send("stop") },
             reset: { [weak self] in self?.control.send("reset") },
+            board: { [weak self] in self?.board.show() },
             voice: { [weak self] in self?.voice.show() },
             remoteLink: { [weak self] in self?.remoteLink() },
             remoteEnd: { [weak self] in self?.control.send("remote_end") },
@@ -88,11 +120,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         control.onConnection = { [weak self] up in
             guard let self else { return }
             self.model.setConnected(up)
+            self.boardFetchPending = false   // an answer can only come on the connection that was asked
             if up {
                 self.model.setState(self.model.off ? .off : .idle)  // until the first state event arrives
                 if self.model.muted { self.control.send("mute", ["value": true]) }
                 if let cmd = self.pendingPowerCmd { self.sendPower(cmd) }
                 self.pollStatus(force: true)
+                self.fetchBoard()
                 self.power.daemonConnected()
                 self.model.guided?.check(deep: false)  // static Claude/Chrome facts for Meet Mac
             }
@@ -209,7 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             MainActor.assumeIsolated { self?.checkStatusItemVisible() }
         }
-        // Screenshot/debug hook: MAC_DEBUG_UI=menu|onboarding|phone|voice|settings opens that UI a few seconds in.
+        // Screenshot/debug hook: MAC_DEBUG_UI=menu|onboarding|phone|voice|settings|board opens that UI a few seconds in.
         if let ui = Paths.env["MAC_DEBUG_UI"] {
             if let a = Paths.env["MAC_DEBUG_APPEARANCE"] {   // light|dark screenshots
                 NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua)
@@ -220,6 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case "menu": self?.statusBar.openMenu()
                     case "onboarding": self?.onboarding.show()
                     case "phone": self?.remoteLink()
+                    case "board": self?.board.show()
                     case "voice":
                         self?.voice.show()
                         if let f = Paths.env["MAC_DEBUG_VOICE_FILE"], !f.isEmpty { self?.voice.debugClone(file: f) }

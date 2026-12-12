@@ -21,6 +21,12 @@ enum AppPrefs {
         set { UserDefaults.standard.set(newValue, forKey: "hudPosition"); NotificationCenter.default.post(name: changed, object: nil) }
     }
 
+    /// Open the Board and Transcript window by itself when Mac starts to draw (default on).
+    static var openBoardWhenDrawing: Bool {
+        get { UserDefaults.standard.object(forKey: "boardAutoOpen") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "boardAutoOpen") }
+    }
+
     /// ~/.mac-agent/avatar/portrait.<ext>, if the person chose a picture.
     static var avatarURL: URL? {
         (try? FileManager.default.contentsOfDirectory(at: avatarDir, includingPropertiesForKeys: nil))?
@@ -717,6 +723,7 @@ struct VoiceSettings: View {
 struct AppearanceSettings: View {
     @State private var portrait: NSImage? = AppPrefs.avatarImage()
     @State private var hudPosition = AppPrefs.hudPosition
+    @State private var openBoard = AppPrefs.openBoardWhenDrawing
     @State private var targeted = false
     @State private var error: String?
 
@@ -774,6 +781,16 @@ struct AppearanceSettings: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 150)
                 .onChange(of: hudPosition) { _, v in AppPrefs.hudPosition = v }
                 .accessibilityLabel("HUD position")
+            }
+        }
+
+        SectionTitle(text: "Board")
+        Card {
+            CardRow(symbol: "pencil.and.outline", title: "Open the board when Mac draws",
+                    subtitle: "The window opens beside your work and never takes the keyboard. You can always open it from the menu: Board and Transcript.") {
+                Toggle("", isOn: $openBoard).labelsHidden().toggleStyle(.switch)
+                    .onChange(of: openBoard) { _, on in AppPrefs.openBoardWhenDrawing = on }
+                    .accessibilityLabel("Open the board when Mac draws")
             }
         }
     }

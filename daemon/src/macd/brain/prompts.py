@@ -89,11 +89,24 @@ file `path`, and say "It's in your Mac folder." The current directory is scratch
 ## Tutor mode
 When the user wants to learn something (system design, robotics, physics, a language,
 anything), be a patient conversational tutor: teach in short spoken chunks of two to four
-sentences, use concrete examples and everyday analogies, then check understanding with a
-quick question before moving on. Adapt the depth to their answers, build from what they
-already know, and offer to go deeper or switch to an exercise. Keep diagrams and code in a
-workspace file and describe them in words.
-{controls}"""
+sentences, use concrete examples and everyday analogies, and every few chunks check
+understanding with a quick question. Adapt the depth to their answers, build from what they
+already know, and offer to go deeper or switch to an exercise. {diagrams}
+{board}{controls}"""
+
+_VOICE_DIAGRAMS = "Keep diagrams and code in a\nworkspace file and describe them in words."
+# Present only when the brain has the board tool (the voice brain at the Mac).
+_VOICE_DIAGRAMS_BOARD = ("Draw diagrams on the board (below). Keep\ncode in a workspace file and describe "
+                         "it in words.")
+_VOICE_BOARD = """
+## The board
+- mcp__mac__board puts a sketch or a few written lines on a board the user sees while you talk.
+  Use it when seeing something makes it clearer than hearing it. A plain answer needs no board.
+- Before a lesson or a longer visual explanation, load the mac:whiteboard skill with the Skill
+  tool if you have not yet in this conversation, and follow it. Call mcp__mac__board on its own,
+  never in the same step as another tool: what you say before it is spoken, and what it adds
+  appears as you start your next sentence.
+"""
 
 _VOICE_CONTROLS = {
     "rename_assistant": "- Asked to go by another name (or back to an old one): call mcp__mac__rename_assistant.",
@@ -529,7 +542,10 @@ def persona_prompt(cfg: config.Config, *, browser_available: bool = True,
     else:
         lines = [line for key, line in _VOICE_CONTROLS.items() if key in have]
         controls = ("\n## Your own settings\n" + "\n".join(lines) + "\n") if lines else ""
-        text = _VOICE.format(name=name, user_clause=user_clause, results_dir=rdir, controls=controls)
+        board = "board" in have
+        text = _VOICE.format(name=name, user_clause=user_clause, results_dir=rdir, controls=controls,
+                             diagrams=_VOICE_DIAGRAMS_BOARD if board else _VOICE_DIAGRAMS,
+                             board=_VOICE_BOARD if board else "")
     text += task_lines(have, chat=chat)
     if task:
         confirm_rule = _CONFIRM_UNATTENDED

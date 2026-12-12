@@ -147,6 +147,7 @@ def test_voice_brain_has_no_set_persona(tmp_path: Path) -> None:
 CALLS: list[tuple[str, dict[str, Any], set[str]]] = [
     ("mcp__mac__say", {"text": "hi"}, set()),
     ("mcp__mac__notify", {"title": "a", "body": "b"}, set()),
+    ("mcp__mac__board", {"draw": '<rect x="10" y="10" width="50" height="50"/>', "title": "t"}, set()),
     ("mcp__mac__switch_workspace", {"folder": "general", "mode": "new"}, set()),
     ("TodoWrite", {"todos": []}, set()),
     ("Task", {"prompt": "x"}, set()),

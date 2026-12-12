@@ -48,6 +48,7 @@ from typing import Any, Protocol
 
 from macd import config
 from macd import phrases as P
+from macd.board import Board
 from macd.brain.errors import MESSAGES as ERROR_MESSAGES
 from macd.brain.narration import describe_tool as _describe_tool
 from macd.config import Config
@@ -74,6 +75,7 @@ PHONE_SESSION_DETAIL = "Phone session: local mic paused"  # shown by the app ins
 THINKING_AFTER_IDLE_S = 1.0  # SPEAKING → THINKING only after this much silence (no HUD flicker)
 WAKE_BLIP_DELAY_S = 0.25  # the wake blip plays only if the user paused after "Hey Mac"
 LONG_TURN_DONE_EARCON_S = 30.0
+BOARD_DRAW_GRACE_S = 10.0  # how long a board step may take to write before the turn counts as silent
 SPEECH_STALL_S = 30.0
 HANDOFF_TIMEOUT_S = 60.0  # brain.handoff() (session notes) before reset / OFF  # an output that hasn't finished a turn's speech by then is treated as broken
 STOP_OTHER_TIMEOUT_S = 5.0
@@ -114,6 +116,15 @@ def interruption_note(heard: str, unheard: str) -> str:
     got = f'they heard up to "…{heard[-200:]}"' if heard.strip() else "they heard none of it"
     rest = unheard if len(unheard) <= 200 else unheard[:200] + "…"
     return f'[Your last reply was cut off: {got}; they did not hear "{rest}".]'
+
+
+def board_note(n: int, outline: str = "") -> str:
+    """'[2 board steps ... never appeared on the board. Board: b1 figure (1 layer).]', or '' when
+    every step the brain made was shown. `outline` is the board as it stands."""
+    if n <= 0:
+        return ""
+    steps = "1 board step" if n == 1 else f"{n} board steps"
+    return _join(f"[{steps} from your last reply never appeared on the board.", outline) + "]"
 
 
 class Gate(Protocol):
@@ -165,6 +176,14 @@ class Turn:
     context: str = ""  # note(s) prepended to `text` in the brain's ask (cut-off reply, barge-in)
     acted: bool = False  # the brain used a tool or asked for a confirmation: the request is under way
     answer_t: float | None = None  # when the first word of its reply (not the filler) became audible
+    board_seq: int = 0  # the last board step the brain queued: shown as the next sentence starts
+    board_calls: int = 0  # board calls the brain has begun; a sentence shows the steps of those before it
+    board_seqs: list[int] = field(default_factory=list)  # board_seq as each call finished, in call order
+
+    def board_through(self, calls: int) -> int:
+        """The last step of the first `calls` board calls, as far as they have finished."""
+        done = self.board_seqs[:calls]
+        return done[-1] if done else 0
 
     @property
     def remote(self) -> bool:
@@ -196,6 +215,7 @@ class Orchestrator:
         segmenter_factory: Callable[[], Segmenter] = SentenceSegmenter,
         describe_tool: DescribeTool = _describe_tool,
         stop_other: Callable[[], Awaitable[Any]] | None = None,
+        board: Board | None = None,
     ) -> None:
         self.cfg = cfg
         self.brain = brain
@@ -207,6 +227,7 @@ class Orchestrator:
         self.segmenter_factory = segmenter_factory
         self.describe_tool = describe_tool
         self.stop_other = stop_other  # "Hey Mac, stop the other task" → agentd stop_other (W6, wired in __main__)
+        self.board = board or Board()  # shared with the brain's board tool; steps show in time with the voice
 
         self.state = State.IDLE
         self.turn: Turn | None = None
@@ -236,6 +257,7 @@ class Orchestrator:
         self._barge: int | None = None  # turn id whose speech is paused by a barge-in
         self._turn_window: str | None = None  # listener holding the current TURN window
         self._cut_note = ""  # what the user missed of the last cancelled reply (next ask)
+        self._board_dropped = 0  # board steps of cancelled replies that never appeared (next ask)
         self._recent_spoken: collections.deque[str] = collections.deque(maxlen=2)  # echo check
         self._tg: asyncio.TaskGroup | None = None
         self._stop = asyncio.Event()
@@ -408,6 +430,13 @@ class Orchestrator:
         self.speech.play_pcm(SYSTEM_TURN, pcm, sr, "earcon", output=output, priority=priority, on_play=on_play)
 
     def _speak(self, turn: Turn, text: str, kind: str = "answer", *, priority: bool = False) -> None:
+        text = P.dedash(text)
+        # The steps of board calls begun before this sentence appear as it starts (a call may still
+        # be running now, so its step is looked up then). A priority line jumps the queue, ahead of
+        # sentences that came before those steps, so it carries none.
+        calls = 0 if priority else turn.board_calls
+        unvoiced = not self.voice_ok  # no speech models: nothing will play, so the line is shown as it is queued
+
         def on_play(t: Turn = turn) -> None:
             t.last_speech = time.monotonic()
             if t.answer_t is None and kind in REPLY_KINDS:
@@ -415,17 +444,86 @@ class Orchestrator:
             if not t.first_audio:
                 t.first_audio = True
                 self.metrics.observe_since("transcript_to_first_audio", t.transcript_t)
+            if not unvoiced:
+                self._spoken(text, kind, t.id)
+            self._board_apply(t, t.board_through(calls))
 
-        text = P.dedash(text)
         if self.speech.say(turn.id, text, kind, output=turn.output, priority=priority, on_play=on_play):  # type: ignore[arg-type]
             turn.last_speech = time.monotonic()
+            if unvoiced:
+                self._spoken(text, kind, turn.id)
             if kind in REPLY_KINDS:
                 self._transcript("assistant", text, turn_id=turn.id, source=turn.source, kind=kind,
                                  remote=turn.remote)
 
     def _say_system(self, text: str, output: str | None = None, *, priority: bool = False) -> None:
         out = output or (self.turn.output if self.turn else self.speech.default_output)
-        self.speech.say(SYSTEM_TURN, P.dedash(text), "say", output=out, priority=priority)
+        text = P.dedash(text)
+        unvoiced = not self.voice_ok
+        if self.speech.say(SYSTEM_TURN, text, "say", output=out, priority=priority,
+                           on_play=None if unvoiced else lambda: self._spoken(text, "say", SYSTEM_TURN)) and unvoiced:
+            self._spoken(text, "say", SYSTEM_TURN)
+
+    def _spoken(self, text: str, kind: str, turn_id: int) -> None:
+        """A line became audible: the app's live transcript shows it. Published only; what was
+        said never goes to the event log from here. A line whose audio fails is not shown: the
+        transcript is what was heard. With no voice at all, lines are shown as they are queued."""
+        if text:
+            self.publish({"event": "spoken", "text": text, "kind": kind, "turn_id": turn_id})
+
+    # ================================================================== board
+
+    def board_refusal(self, turn_id: int) -> str | None:
+        """Why the brain's board tool cannot show anything for this turn (None: it can)."""
+        turn = self.turn
+        if turn is None or turn.id != turn_id or turn.brain_done:
+            return "that request is no longer running."
+        if turn.remote:
+            return "the user is on the phone and cannot see it. Explain in words instead."
+        return None
+
+    def _on_board(self, turn: Turn, ev: BrainEvent) -> None:
+        if ev.data.get("phase") == "drawing":  # the call has begun: the app shows a pen at work
+            if not turn.remote:
+                self.publish({"event": "board", "op": "drawing"})
+            # the pen on the board shows Mac at work: no "Still on it." over a step being drawn
+            turn.last_speech = time.monotonic() + BOARD_DRAW_GRACE_S
+            turn.board_calls += 1
+            return
+        # the call is over (seq 0: it added nothing)
+        turn.last_speech = time.monotonic()
+        turn.board_seq = max(turn.board_seq, int(ev.data.get("seq") or 0))
+        turn.board_seqs.append(turn.board_seq)
+        turn.board_calls = max(turn.board_calls, len(turn.board_seqs))  # a call whose start was not streamed
+        self._flush_segmenter(turn)  # what was said before the step is heard before it shows
+        # nothing of this turn left to say first (or no voice to say it): show it now
+        if self.speech.pending(turn.id) == 0 or not self.voice_ok:
+            self._board_apply(turn, turn.board_seq)
+
+    def _board_apply(self, turn: Turn, seq: int) -> None:
+        """Make the board steps up to `seq` visible, in order and once. Called from speech
+        callbacks, which swallow exceptions: failures are logged here."""
+        try:
+            events = self.board.apply_through(seq) if seq > 0 else []
+            if events:
+                turn.acted = True
+                self._board_publish(events, turn.id)
+        except Exception:
+            log.exception("board: applying steps failed (turn %d)", turn.id)
+
+    def _board_publish(self, events: list[dict[str, Any]], turn_id: int | None) -> None:
+        for ev in events:
+            self.publish(ev)
+            # the log gets the shape of a step, never what is on the board
+            self.eventlog.emit("board", turn_id=turn_id, op=ev["op"], rev=ev["rev"],
+                               block=ev.get("id") or ev.get("block", {}).get("id"), bytes=len(json.dumps(ev)))
+
+    def _board_drop(self, turn_id: int | None = None) -> None:
+        """Forget steps that never appeared (one turn's, or all); the next ask says how many."""
+        n = self.board.drop_pending(turn_id)
+        if n:
+            self._board_dropped += n
+            self.eventlog.emit("board_drop", turn_id=turn_id, count=n)
 
     def _on_speech_start(self, text: str, kind: str) -> None:
         if text:
@@ -443,6 +541,8 @@ class Orchestrator:
                 lst.set_speaking(False, "")
         if self.turn is not None and self.state == State.SPEAKING and not self.turn.brain_done:
             self._timer("thinking", THINKING_AFTER_IDLE_S, self._back_to_thinking)
+        if self.turn is not None:  # nothing left to say before them: pending board steps appear
+            self._board_apply(self.turn, self.turn.board_seq)
 
     def _back_to_thinking(self) -> None:
         turn = self.turn
@@ -849,6 +949,7 @@ class Orchestrator:
         note = self._cut_note_for(turn)
         turn.held, turn.held_t, turn.releasing = [], None, False
         turn.segmenter.flush()
+        self._board_apply(turn, turn.board_seq)  # the turn goes on: its steps appear, their sentences do not
         return note
 
     def _cut_note_for(self, turn: Turn) -> str:
@@ -892,12 +993,15 @@ class Orchestrator:
                           context: str = "", filler: bool = True) -> Turn:
         if self.turn is not None:
             await self._cancel_turn(self.turn, "superseded", speak=False)
+        self._board_drop()  # strays of an earlier turn are never shown under this one
         self._end_followup()
         tid = next(self._turn_ids)
         turn = Turn(id=tid, text=text, source=source, output=self._output_for_source(source), origin=origin,
                     segmenter=self.segmenter_factory(), tasks=TaskSet(f"turn{tid}"),
-                    transcript_t=transcript_t or time.monotonic(), context=_join(self._cut_note, context))
+                    transcript_t=transcript_t or time.monotonic(),
+                    context=_join(self._cut_note, board_note(self._board_dropped, self.board.outline()), context))
         self._cut_note = ""
+        self._board_dropped = 0
         # A voice turn keeps its speaker's mic open (TURN window; an in-flight capture survives);
         # anything else closes the follow-up / PTT window.
         if not turn.conversational:
@@ -947,6 +1051,7 @@ class Orchestrator:
         self._barge_clear()
         self.speech.cancel_turn(turn.id)
         self._cut_note = self._cut_note_for(turn)
+        self._board_drop(turn.id)
         if not keep_windows and self._turn_window is not None:
             self._close_windows()
         self._cancel_timer("confirm")
@@ -991,6 +1096,7 @@ class Orchestrator:
                               "message": f"audio output {turn.output} stalled; speech dropped"})
         if self.turn is not turn:
             return
+        self._board_apply(turn, turn.board_seq)  # a step whose sentence never played (speech failed)
         self.turn = None
         self.last_turn = turn
         self._cancel_timer("thinking")
@@ -1003,7 +1109,8 @@ class Orchestrator:
         self.eventlog.emit("turn_end", turn_id=turn.id, text=full, errored=turn.errored, duration_s=round(elapsed, 3))
         self._activity("turn_end", turn.id, text=full, errored=turn.errored, cancelled=False)
         turn.tasks.cancel()
-        if not turn.errored and elapsed > LONG_TURN_DONE_EARCON_S:
+        # the chime calls back someone who looked away from a long task, not someone watching the board
+        if not turn.errored and elapsed > LONG_TURN_DONE_EARCON_S and not turn.board_seq:
             self._play_earcon("done", turn.output)
         if self.off or turn.errored or (turn.origin == "control" and not self._listeners):
             if self._turn_window is not None:
@@ -1058,6 +1165,8 @@ class Orchestrator:
         if turn is None or ev.turn_id != turn.id or turn.brain_done:
             self.metrics.incr("stale_brain_events")
             self.eventlog.emit("brain_stale", turn_id=ev.turn_id, kind=ev.kind.value, current=turn.id if turn else None)
+            if ev.kind == BrainEventKind.BOARD:
+                self._board_drop(ev.turn_id)
             return
         turn.last_event = time.monotonic()
         k = ev.kind
@@ -1070,8 +1179,13 @@ class Orchestrator:
             if ev.data.get("tool_follows"):  # the text so far was a step line: HUD only, never spoken
                 self._drop_held(turn)
                 return
+            if ev.data.get("speak_held"):  # said before a board step: part of the explanation, spoken
+                self._flush_segmenter(turn)
+                return
             for s in turn.segmenter.feed(ev.text):
                 self._hold(turn, s)
+        elif k == BrainEventKind.BOARD:
+            self._on_board(turn, ev)
         elif k == BrainEventKind.SAY:
             self._flush_segmenter(turn)
             if ev.text.rstrip().endswith("?"):  # a real question for the user is spoken
@@ -1158,6 +1272,7 @@ class Orchestrator:
         self.metrics.incr("errors")
         turn.errored = True
         turn.brain_done = True
+        self._board_drop(turn.id)
         self.eventlog.emit("brain_error", turn_id=turn.id, error_kind=kind.value, message=msg, **_jsonable(ev.data))
         self.publish({"event": "error", "turn_id": turn.id, "kind": kind.value, "message": msg})
         self._play_earcon("error", turn.output)
@@ -1458,6 +1573,8 @@ class Orchestrator:
         with contextlib.suppress(Exception):
             self.gate.revoke_all()
         self._cut_note = ""
+        self._board_dropped = 0
+        self._board_publish(self.board.clear(), None)  # a new conversation starts on an empty board
         if not hard:
             await self._handoff("reset")
         await self.brain.reset(hard=hard)

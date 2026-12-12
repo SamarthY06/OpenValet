@@ -33,15 +33,42 @@ shows live status; here is what happens underneath.
 | "Hey Mac, what's on my calendar tomorrow?" | answers by voice |
 | "Hey Mac, find me 20 product managers in Bangalore on LinkedIn" | drives Chrome, narrates progress, reads the names, saves the list to `~/Documents/Mac/`, notifies you |
 | "Hey Mac, draft an email to Sam about the demo" → "paste it in WhatsApp to Sam" → "looks good, send it" | multi-app flow; the send waits for your spoken **yes** |
-| "Hey Mac, teach me system design interviews" | tutor mode, in short spoken chunks |
+| "Hey Mac, teach me system design interviews" | tutor mode: short spoken steps, drawn on the board as it goes |
+| "Hey Mac, sketch how a load balancer works" | opens the board, draws it piece by piece and talks you through it |
 | "stop" / "never mind" (while Mac is talking) | stops immediately |
 | "stop everything" | ends the task, its background agents and the session at once; the next request starts fresh |
 | "Hey Mac, go to sleep" | turns listening off (menu bar → Turn On to wake) |
 
 After Mac answers, you have a few seconds to follow up **without** the wake word.
 The app is `~/Applications/OpenValet.app`. Menu bar: Talk to Mac (⌥Space push-to-talk), Stop,
-Turn Off/On, Mute, New Conversation, Talk from Phone…, Permissions…, Launch at Login, logs,
-settings.
+Turn Off/On, Mute, Board and Transcript, New Conversation, Talk from Phone…, Permissions…,
+Launch at Login, logs, settings.
+
+## The board and the transcript
+
+Mac has a board it can draw and write on while it talks. Ask for anything that is easier to see
+than to hear: "teach me how recursion works", "draw the water cycle", "compare renting and
+buying side by side", "put the plan for the week on the board". A window opens beside what you
+are doing, with the board on the left and a transcript on the right.
+
+- Each piece appears as Mac starts talking about it, and a figure is built up in steps rather
+  than shown all at once. While Mac is preparing a step the board says it is drawing.
+- When it teaches, Mac works like a teacher at a whiteboard: it finds out where you are, takes
+  one idea at a time, starts from an example, stops to ask you something, and ends with a short
+  written recap. Answer, interrupt, or say "I know this part, skip it" at any time.
+- The transcript shows what you said and what Mac said, each sentence as it is spoken. Select
+  and copy text with ⌘A and ⌘C. It lives in the window only: it is not saved and not logged.
+- The window never takes the keyboard from the app you are in. Close it and it stays closed for
+  the rest of that answer; your next request can open it again. Menu bar → **Board and
+  Transcript** opens it at any time, and Settings → Appearance → Board has a switch for the
+  automatic opening.
+- The board keeps what is on it while you stay on a topic. "Clear the board" wipes it, and so
+  does New Conversation.
+
+Not there yet: you cannot draw on the board yourself, a board cannot be saved or exported, and
+it is shown only at the Mac (not on WhatsApp or when you talk from your phone). Formulas are
+written as plain text. The board is an ordinary window, so it does not appear on top of an app
+that is in full screen.
 
 ## Interrupting Mac
 
@@ -109,7 +136,8 @@ Menu bar → **Settings…** (⌘,), also shown right after onboarding:
   still speak English for now), idle shutdown, follow-up window, launch at login.
 - **Voice**, 54 built-in voices in 8 languages (US and UK English, Spanish, French, Hindi,
   Italian, Japanese, Portuguese, Mandarin) with ▶ preview, speed, and your cloned voice.
-- **Appearance**, your picture (Mac's portrait), HUD position.
+- **Appearance**, your picture (Mac's portrait), HUD position, whether the board opens by itself
+  when Mac draws.
 - **Permissions**, **Phone**, **Advanced** (Chrome, your own Claude MCP servers/skills, results
   folder, config and logs).
 

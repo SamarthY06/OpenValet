@@ -22,6 +22,7 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("WebKit"),
             ]
         ),
         .testTarget(name: "MacProtocolTests", dependencies: ["MacProtocol"]),

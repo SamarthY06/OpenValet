@@ -1489,7 +1489,7 @@ def _analyze_tool(tool_name: str, inp: dict[str, Any], ctx: GateContext, paths: 
 # Patterns are fnmatch. A tool that matches no row (user MCP servers, Skill, harness tools) is
 # allowed in chat and logged by name (user decision, v3.5); the gate's other rules still apply.
 TOOL_MAP: dict[str, tuple[str, ...]] = {
-    "": ("mcp__mac__say", "mcp__mac__request_confirmation", "mcp__mac__notify",
+    "": ("mcp__mac__say", "mcp__mac__request_confirmation", "mcp__mac__notify", "mcp__mac__board",
          "mcp__mac__switch_workspace", "mcp__mac__set_persona", "TodoWrite", "Task", "Agent",
          "ToolSearch",  # ToolSearch only loads deferred tools; each one is gated when called
          "Skill",  # a skill only reaches other tools, each gated by its own row (tasks D8)

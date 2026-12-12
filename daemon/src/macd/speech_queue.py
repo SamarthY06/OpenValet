@@ -111,6 +111,7 @@ class SpeechQueue:
         self._play_t0 = 0.0
         self._heard: dict[int, int] = {}
         self.speaking = False
+        self._unplayed = False  # a line was dropped without sound since the queue was last idle
         self.dropped = 0
         self.played = 0
         self.last_activity = time.monotonic()
@@ -437,8 +438,10 @@ class SpeechQueue:
 
     async def _next_item(self) -> SpeechItem:
         while self._paused or not self._q:
-            if self.speaking and not self._paused:
-                self.speaking = False
+            # idle is also told when the last line never played (its audio failed): whoever waits
+            # for speech to end must not wait for a line that was dropped
+            if (self.speaking or self._unplayed) and not self._paused:
+                self.speaking = self._unplayed = False
                 if self.on_idle is not None:
                     with contextlib.suppress(Exception):
                         self.on_idle()
@@ -487,6 +490,7 @@ class SpeechQueue:
                 exc = task.exception()
                 if exc is not None:
                     log.warning("TTS failed for %r: %s", item.text[:60], exc)
+                    self._unplayed = True
                     self._drop(item, finish=False, reason="tts_error")
                     return
                 pcm = task.result()
@@ -495,6 +499,7 @@ class SpeechQueue:
                 self._drop(item, finish=False, reason="stale")
                 return
             if pcm.size == 0:
+                self._unplayed = True
                 return
             if self._paused:  # paused while this item was being synthesized: hold all of it
                 self._hold(item, pcm, sr, 0, unplayed=True)

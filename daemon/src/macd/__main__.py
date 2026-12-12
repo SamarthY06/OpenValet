@@ -25,6 +25,7 @@ from typing import IO, Any
 
 from macd import config
 from macd.audio.earcons import earcon
+from macd.board import Board
 from macd.brain.claude_brain import ClaudeBrain, default_cli_path
 from macd.brain.fake_brain import FakeBrain
 from macd.brain.gate import ConfirmationGate
@@ -109,6 +110,7 @@ class Daemon:
         self.brain_status: dict[str, Any] = {"chrome": "unknown", "auth": "unknown"}
         self.bridge: LiveKitBridge | None = None
         self.orch: Orchestrator | None = None
+        self.board = Board()  # what Mac has drawn: the brain's board tool queues, the orchestrator shows
         self.speech: SpeechQueue | None = None
         self.brain: Brain | None = None
         self.control: ControlServer | None = None
@@ -201,6 +203,7 @@ class Daemon:
         return ClaudeBrain(self.cfg, gate, chrome_status_cb=chrome_status, on_notify=self._notify_app,
                            on_rename=self._rename, on_reset_voice=self._reset_voice,
                            on_go_to_sleep=self._go_to_sleep, task_api=self._task_api,
+                           board=self.board, board_refusal=self._board_refusal,
                            recent_user_text=lambda n=10: self.orch.recent_user_text(n) if self.orch else [])
 
     async def _task_api(self, op: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -233,6 +236,15 @@ class Daemon:
         t.add_done_callback(self._bg.discard)
 
     # ------------------------------------------------------------------ hooks
+
+    def _board_refusal(self, turn_id: int) -> str | None:
+        """Why the board tool cannot show anything now (None: it can): it needs Mac.app
+        connected, and a turn that is running at the Mac (not a phone session)."""
+        if self.orch is None:
+            return "it is still starting. Explain in words instead."
+        if self.control is None or self.control.board_viewer_count == 0:  # a CLI watching events is not the app
+            return "the Mac app is not open, so there is nothing to show it on. Explain in words instead."
+        return self.orch.board_refusal(turn_id)
 
     def _notify_app(self, title: str, body: str, path: str | None) -> bool:
         """Route a notification to Mac.app when it is subscribed (it owns the notification
@@ -377,7 +389,7 @@ class Daemon:
             gate = self.remote_gate or gate  # remote mode: RemoteGate answers by question id (V1)
             self.orch = Orchestrator(self.cfg, brain=self.brain, gate=gate, speech=self.speech,
                                      eventlog=self.eventlog, metrics=self.metrics, earcon=earcon,
-                                     stop_other=self._stop_other)
+                                     stop_other=self._stop_other, board=self.board)
             self.orch.set_voice(self.stack is not None, self.voice_reason)
             if self.stack is not None:
                 for i, inp in enumerate(self.inputs):

@@ -53,7 +53,9 @@ Flags pass through as `| bash -s -- --yes --no-open`. If you would rather look f
   screenshots and clicks need the Mac unlocked.
 - **Talks like a person**: short answers, one natural voice. 54 voices in 8 languages (US and
   UK English, Spanish, French, Hindi, Italian, Japanese, Portuguese, Mandarin), or clone your
-  own voice locally. "Teach me consistent hashing" turns it into a tutor.
+  own voice locally.
+- **Draws while it explains**: "teach me consistent hashing" opens a board. Mac sketches the
+  idea step by step as it talks, checks that you followed, and shows a transcript of what it says.
 - **Remembers you**: your name, preferences and projects, in a plain `memory.md` you can read.
 - **Safe by design**: anything irreversible (send, post, pay, delete, upload) is blocked by a
   hook until you say "yes" to a spoken summary of that exact action.

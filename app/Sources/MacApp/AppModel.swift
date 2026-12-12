@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import MacProtocol
 import ServiceManagement
 import SwiftUI
 
@@ -62,6 +63,25 @@ struct RemoteSession: Equatable {
     }
 }
 
+/// One line of the transcript column: what the person said, or one thing Mac said aloud.
+/// Lives in memory only: never logged, never written to disk.
+struct TranscriptEntry {
+    enum Role { case user, mac }
+    var role: Role
+    var text: String
+    var turn: Int?   // Mac's sentences of one turn read as one paragraph (nil: a line on its own)
+}
+
+enum TranscriptChange {
+    case appended(TranscriptEntry, dropped: Int)   // `dropped`: how many of the oldest went to make room
+    case replaced                                  // read `AppModel.transcript` again
+}
+
+enum BoardChange {
+    case event(BoardEvent)   // applied to `AppModel.board` (or `drawing`, which changes nothing yet)
+    case reloaded            // replaced by a `board_get` snapshot
+}
+
 enum ClaudeStage: Int { case install, signIn, connected }
 enum ChromeStage: Int { case install, connect, connected }
 
@@ -102,6 +122,19 @@ final class AppModel: ObservableObject {
     @Published var screenLocked = false        // set by AppDelegate from com.apple.screenIsLocked/Unlocked
     static let screenLockedLine = "Screen locked: voice, Chrome and Mail/Calendar still work. Clicking in apps resumes when you unlock."
     var guided: GuidedActions?                 // "Install…/Sign in…/Connect Chrome…" buttons (set by AppDelegate)
+
+    // The board and the transcript, kept from events so nothing is lost while their window is
+    // closed. Deliberately not @Published: the HUD and Settings observe this object and must not
+    // be invalidated once per sentence. BoardWindow follows the two callbacks instead.
+    private(set) var board = BoardState()
+    private(set) var transcript: [TranscriptEntry] = []
+    static let transcriptCap = 400
+    static let transcriptTrim = 50             // at the cap the oldest go a batch at a time, not one per sentence
+    var onBoard: ((BoardChange) -> Void)?
+    var onTranscript: ((TranscriptChange) -> Void)?
+    var fetchBoard: (() -> Void)?              // sends `board_get` (AppDelegate); the reply comes to `loadBoard`
+    private var replyDraft = ""                // the assistant `transcript` text so far, for `lastReply`
+    private var replySource = ReplySource()    // `spoken`, or `transcript` with a daemon from before it
 
     var onStateChange: ((AgentState) -> Void)?
     /// While an "off" command is queued for a disconnected daemon, state events must not flip
@@ -246,6 +279,7 @@ final class AppModel: ObservableObject {
 
     func setConnected(_ c: Bool) {
         connected = c
+        replySource = ReplySource()   // the next daemon may be an older or a newer one
         if !c { setState(.unknown) }
     }
 
@@ -263,7 +297,7 @@ final class AppModel: ObservableObject {
     }
 
     func clearExchange() {
-        userText = ""; assistantText = ""; activity = ""; errorText = ""; errorKind = ""
+        userText = ""; assistantText = ""; replyDraft = ""; activity = ""; errorText = ""; errorKind = ""
     }
 
     func setMuted(_ m: Bool) {
@@ -290,13 +324,50 @@ final class AppModel: ObservableObject {
             if role == "user" {
                 userText = isDelta ? userText + text : text
                 userFromPhone = (e["remote"] as? Bool) == true
-                if (e["final"] as? Bool) ?? true { lastTranscript = userText }
+                if (e["final"] as? Bool) ?? true {
+                    lastTranscript = userText
+                    if !userText.isEmpty { appendTranscript(TranscriptEntry(role: .user, text: userText)) }
+                }
                 assistantText = ""
+                replyDraft = ""
+                replySource.userSpoke()
             } else {
-                assistantText = isDelta ? assistantText + text : text
-                if !assistantText.isEmpty { lastReply = assistantText }
+                // Published when a sentence is queued, ahead of the voice: it feeds the menu's
+                // "last exchange". What is on screen follows `spoken`, except with a daemon from
+                // before `spoken`, where this is all there is.
+                replyDraft = isDelta ? replyDraft + text : text
+                if !replyDraft.isEmpty { lastReply = replyDraft }
+                if replySource.transcript(text) {
+                    assistantText = replyDraft
+                    appendTranscript(TranscriptEntry(role: .mac, text: text, turn: e["turn_id"] as? Int))
+                }
             }
             Log.info("transcript[\(role)] \(text.count) chars", "ui")
+        case "spoken":
+            guard let s = SpokenEvent(json: e) else { break }
+            retractTranscript(replySource.spokenLine())
+            // Turn 0 is a system line ("Stopped.", "Phone connected."): it belongs to no turn, so it
+            // goes in the transcript but is never the HUD's line, where it would outlive its moment.
+            let system = s.turnID == 0
+            if !system { assistantText = s.text }
+            appendTranscript(TranscriptEntry(role: .mac, text: s.text, turn: system ? nil : s.turnID))
+            Log.info("spoken \(s.text.count) chars", "ui")
+        case "board":
+            guard let ev = BoardEvent(json: e) else {
+                Log.warn("board: an event could not be read, asking for the board", "ui")
+                fetchBoard?()
+                break
+            }
+            Log.info("board[\(ev.op)] \(ev.byteCount) bytes", "ui")
+            if ev == .drawing {   // the pen: nothing on the board changes yet
+                onBoard?(.event(ev))
+                break
+            }
+            switch board.apply(ev) {
+            case .applied: onBoard?(.event(ev))
+            case .ignored: break
+            case .refetch: fetchBoard?()
+            }
         case "activity":
             let k = e["kind"] as? String ?? ""
             if k == "remote" {
@@ -304,6 +375,7 @@ final class AppModel: ObservableObject {
             } else if k == "voice_reset" {
                 setVoiceEngine("kokoro")   // spoken "use your default voice"
             } else if let t = e["text"] as? String, !t.isEmpty {
+                if k == "reset" { clearTranscript() }  // a new conversation (the daemon clears the board itself)
                 activity = t  // tool_start narration etc. (UX#6: keep fresh on every tool)
             } else if k == "tool_start", let tool = e["tool"] as? String {
                 activity = tool
@@ -316,6 +388,37 @@ final class AppModel: ObservableObject {
         default:
             break  // metrics etc.
         }
+    }
+
+    /// The reply to `board_get`: what is on the board now, whatever this app had before.
+    func loadBoard(_ data: [String: Any]) {
+        replySource.daemonHasBoard()
+        guard let snapshot = BoardSnapshot(json: data) else { return }
+        let next = BoardState(snapshot)
+        guard next != board else { return }
+        board = next
+        Log.info("board loaded rev \(next.rev), \(next.blocks.count) blocks", "ui")
+        onBoard?(.reloaded)
+    }
+
+    private func appendTranscript(_ entry: TranscriptEntry) {
+        let dropped = transcript.count >= Self.transcriptCap ? Self.transcriptTrim : 0
+        transcript.removeFirst(dropped)
+        transcript.append(entry)
+        onTranscript?(.appended(entry, dropped: dropped))
+    }
+
+    /// Take back the newest `n` of Mac's lines (see `ReplySource`).
+    private func retractTranscript(_ n: Int) {
+        let kept = transcript.count
+        for _ in 0..<n where transcript.last?.role == .mac { transcript.removeLast() }
+        if transcript.count != kept { onTranscript?(.replaced) }
+    }
+
+    private func clearTranscript() {
+        guard !transcript.isEmpty else { return }
+        transcript = []
+        onTranscript?(.replaced)
     }
 
     /// `{"event":"remote","active","present","verified","pin","identity"}` (B2; also fed from the

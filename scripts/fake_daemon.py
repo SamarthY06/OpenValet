@@ -19,12 +19,17 @@ connect, then runs checks:
      DRAINED only after the whole stream could have played
  10. the UI thread held for 5 s (event `e2e_stall`, honoured only with MAC_E2E=1): echo
      cancelling still comes on at once, straight from the socket's reader thread
+ 11. board and live transcript: the app asks `board_get` on connect; we push `spoken` lines
+     and `board` events (a title, a figure, a layer, a text block and one hostile layer) and
+     skip one revision, so the app has to ask `board_get` again. With MAC_E2E_BOARD=1 the app
+     feeds its board page off screen and logs what the page kept (e2e.sh checks that line).
 
 --amp 0 plays digital silence instead of the quiet tone (same code path, nothing to hear).
 
 Usage:
   MAC_HOME=$(mktemp -d) python3 scripts/fake_daemon.py [--timeout 60] [--amp 0.05] [--hold]
   then launch the app with the same MAC_HOME and MAC_SUPERVISE=0 MAC_AEC_IDLE_S=3 MAC_E2E=1
+  MAC_E2E_BOARD=1
   (scripts/e2e.sh does both, against build/OpenValet.app)
 
 Exit code 0 if all checks pass. --hold keeps serving (for manual UI poking) after checks.
@@ -45,6 +50,24 @@ from pathlib import Path
 
 MIC, PLAY, FLUSH, DRAINED, END, HELLO = 1, 2, 3, 4, 5, 6
 NAMES = {1: "MIC", 2: "PLAY", 3: "FLUSH", 4: "DRAINED", 5: "END", 6: "HELLO"}
+
+
+# The board (check 11). Layers are the daemon's canonical inner SVG; the last one is what the
+# daemon would never send: the app's board page must drop all of it but the two plain shapes.
+BOARD_FIGURE = ('<circle cx="400" cy="200" r="70" class="accent2 soft"/>'
+                '<line x1="400" y1="90" x2="400" y2="40" class="accent2"/>'
+                '<text x="400" y="330" text-anchor="middle">Sunny</text>')
+BOARD_LAYER = ('<g class="muted"><path d="M 150 420 Q 400 380 650 420" class="dashed"/>'
+               '<line x1="560" y1="300" x2="470" y2="240" class="arrow"/></g>')
+BOARD_HOSTILE = ('<script>window.pwned = 1</script>'
+                 '<foreignObject width="100" height="100"><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject>'
+                 '<a href="https://example.invalid/"><circle cx="10" cy="10" r="5"/></a>'
+                 '<image href="https://example.invalid/x.png" width="10" height="10"/><use href="#arrow"/>'
+                 '<rect x="40" y="40" width="90" height="60" onload="window.pwned = 2" style="fill: red" class="accent evil"/>'
+                 '<rect x="600" y="60" width="120" height="60" rx="8" class="thin"/>')
+BOARD_TEXT = [{"style": "heading", "text": "Today"}, {"style": "bullet", "text": "Sunny, 21 degrees"},
+              {"style": "plain", "text": "No rain expected."}]
+# What the page must end up with: b1 (3 + 3 + 2 shapes), b2 and b3; see e2e.sh.
 
 
 def frame(t: int, payload: bytes) -> bytes:
@@ -146,6 +169,8 @@ class ControlSide:
             {"id": "ff_siwis", "name": "Siwis", "lang": "fr", "gender": "f"},
         ]
         self.clone_sample: str | None = None
+        self.board: dict = {"rev": 0, "title": "", "blocks": []}   # what `board_get` answers
+        self.board_lock = threading.Lock()
         self.cv = threading.Condition()
         self.wlock = threading.Lock()
 
@@ -154,6 +179,22 @@ class ControlSide:
             return
         with self.wlock:
             self.conn.sendall((json.dumps(obj) + "\n").encode())
+
+    def board_op(self, op: str, send: bool = True, **fields: object) -> None:
+        """One change to the board: applied here, then sent as a `board` event. With send=False
+        the app never hears of this revision, so the next event reaches it with a gap."""
+        with self.board_lock:
+            b = self.board
+            b["rev"] += 1
+            if op == "add":
+                b["blocks"].append(fields["block"])
+            elif op == "layer":
+                next(x for x in b["blocks"] if x["id"] == fields["id"])["layers"].append(fields["svg"])
+            elif op == "title":
+                b["title"] = fields["title"]
+            line = {"event": "board", "op": op, "rev": b["rev"], **fields}
+            if send:
+                self.send(line)
 
     def reader(self, conn: socket.socket) -> None:
         f = conn.makefile("rb")
@@ -184,6 +225,9 @@ class ControlSide:
                                               "chrome": "connected" if mode == "connected" else "disconnected", "kind": "FakeBrain"}
             elif msg.get("cmd") == "remote_end":
                 reply["data"] = {"ended": True}
+            elif msg.get("cmd") == "board_get":
+                with self.board_lock:
+                    reply["data"] = json.loads(json.dumps(self.board))
             elif msg.get("cmd") == "connect_check":
                 # Keys as ConnectCheck.parse expects. MAC_FAKE_CONNECT = connected (default) |
                 # signed_out | missing | api_key | chrome_off lets the UI be screenshotted in each state.
@@ -256,6 +300,33 @@ class ControlSide:
                 continue
             self.send(reply)
         log("control connection closed")
+
+
+def board_checks(control: ControlSide, check) -> None:
+    """Check 11. The app asked for the board when it connected; then Mac "says" two lines and
+    draws. One revision is never sent, so the app must ask for the board again."""
+    def board_gets() -> int:
+        return sum(1 for c in control.cmds if c.get("cmd") == "board_get")
+
+    with control.cv:
+        control.cv.wait_for(lambda: board_gets() >= 1, 10)
+        n_get = board_gets()
+    check("board_get_on_connect", n_get >= 1, f"{n_get} board_get")
+    control.send({"event": "spoken", "text": "It's sunny and 21 degrees.", "kind": "answer", "turn_id": 1})
+    control.send({"event": "board", "op": "drawing"})
+    control.board_op("title", title="Weather today")
+    control.board_op("add", block={"id": "b1", "kind": "figure", "layers": [BOARD_FIGURE]})
+    control.board_op("layer", id="b1", svg=BOARD_LAYER)
+    control.board_op("add", block={"id": "b2", "kind": "text", "lines": BOARD_TEXT})
+    control.board_op("layer", id="b1", svg=BOARD_HOSTILE)
+    time.sleep(0.5)
+    control.board_op("add", send=False, block={"id": "b3", "kind": "text", "lines": [{"style": "plain", "text": "Unsent."}]})
+    control.board_op("title", title="Weather, drawn")
+    with control.cv:
+        got = control.cv.wait_for(lambda: board_gets() > n_get, 10)
+    check("board_refetch_on_gap", got, f"{board_gets() - n_get} board_get after a skipped revision")
+    control.send({"event": "spoken", "text": "Mac is ready.", "kind": "say", "turn_id": 0})
+    time.sleep(0.5)
 
 
 def serve(path: Path, on_conn) -> socket.socket:
@@ -356,6 +427,8 @@ def main() -> int:
     ):
         control.send(ev)
         time.sleep(0.15)
+
+    board_checks(control, check)
 
     # --- AEC policy: the state events above went idle→listening→thinking→speaking, so the
     # engine must now run WITH voice processing (HELLO aec=true, real input device).

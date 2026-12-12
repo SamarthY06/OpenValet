@@ -15,6 +15,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         var toggleMute: () -> Void
         var stop: () -> Void
         var reset: () -> Void
+        var board: () -> Void
         var voice: () -> Void
         var remoteLink: () -> Void
         var remoteEnd: () -> Void
@@ -188,6 +189,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
 
         // 5. Secondary
         action(menu, "New Conversation", symbol: "plus.bubble", key: "n", actions.reset).isEnabled = model.connected
+        action(menu, "Board and Transcript", symbol: "pencil.and.outline", actions.board)
         action(menu, "Voice…", symbol: "waveform.and.mic", actions.voice)
         action(menu, "Talk from Phone…", symbol: "iphone", actions.remoteLink).isEnabled = model.connected
         action(menu, "Permissions…", symbol: "lock.shield", actions.permissions)

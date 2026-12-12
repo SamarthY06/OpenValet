@@ -133,6 +133,7 @@ class BrainEventKind(str, enum.Enum):
     CONFIRM = "confirm"  # model called request_confirmation(summary): await human yes/no
     STATUS = "status"  # informational (e.g. chrome connected / session id)
     ATTACH = "attach"  # mac.send_file: data = {"attach_id", "path", "caption"} (chat profile only)
+    BOARD = "board"  # mac.board: data = {"phase": "drawing"} as the call starts, {"seq": int} once queued
     DONE = "done"  # turn finished (ResultMessage)
     ERROR = "error"  # classified error, see BrainError
 

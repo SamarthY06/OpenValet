@@ -130,6 +130,26 @@ async def test_subscribe_event_stream(server: tuple[ControlServer, FakeHandler, 
     other_w.close()
 
 
+async def test_only_a_client_that_asked_for_the_board_counts_as_showing_it(
+        server: tuple[ControlServer, FakeHandler, Path]) -> None:
+    srv, _h, sock = server
+    r, w = await connect(sock)
+    await rpc(r, w, {"id": 1, "cmd": "subscribe"})  # a CLI watching events
+    assert (srv.subscriber_count, srv.board_viewer_count) == (1, 0)
+    app_r, app_w = await connect(sock)
+    await rpc(app_r, app_w, {"id": 1, "cmd": "subscribe"})
+    await rpc(app_r, app_w, {"id": 2, "cmd": "board_get"})
+    assert (srv.subscriber_count, srv.board_viewer_count) == (2, 1)
+    app_w.close()
+    await app_w.wait_closed()
+    for _ in range(100):
+        if srv.board_viewer_count == 0:
+            break
+        await asyncio.sleep(0.01)
+    assert srv.board_viewer_count == 0
+    w.close()
+
+
 async def test_slow_client_dropped(server: tuple[ControlServer, FakeHandler, Path]) -> None:
     srv, _h, sock = server
     r, w = await connect(sock)

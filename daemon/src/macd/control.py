@@ -8,9 +8,12 @@ Protocol: one JSON object per line, max 64 KB per line.
       status | ask{text} | confirm{approved} | listen | stop | mute{value} | say{text} | reset | off | on |
       remote_link | remote_end | remote_enable | audio_reinit | voice_clone{path} | voice_reset |
       power{event: will_sleep|did_wake|screen_locked|screen_unlocked} |
-      settings_get | settings_set{changes} | voices_list | voice_preview{voice, text?} | connect_check{deep?} | power{event: will_sleep|did_wake} | subscribe
+      settings_get | settings_set{changes} | voices_list | voice_preview{voice, text?} | connect_check{deep?} | power{event: will_sleep|did_wake} | subscribe |
+      board_get  (what is on the board now: {"rev", "title", "blocks"}; the reply can be far longer than 64 KB)
   daemon → client: {"id": <same>, "ok": true, "data": {...}} | {"id", "ok": false, "error": "..."}
-  events (after `subscribe`): {"event": "state"|"transcript"|"activity"|"error"|"remote"|"notify", ...}
+  events (after `subscribe`): {"event": "state"|"transcript"|"activity"|"error"|"remote"|"notify"|"spoken"|"board", ...}
+      spoken {text, kind, turn_id}: one per spoken line, as its audio starts (turn_id 0: a system line).
+      board {op: "drawing"} | {op: "add"|"layer"|"erase"|"clear"|"title", rev, ...}: see macd.board.
 Each client has a bounded outgoing queue; a client that can't keep up is disconnected.
 """
 
@@ -115,6 +118,8 @@ async def handle_command(orch: Orchestrator, hooks: Hooks, cmd: str, args: dict[
     if cmd == "reset":
         await orch.reset()
         return {}
+    if cmd == "board_get":
+        return orch.board.snapshot()
     if cmd == "power":
         event = args.get("event")
         if event not in ("will_sleep", "did_wake", "screen_locked", "screen_unlocked"):
@@ -178,6 +183,7 @@ class _Client:
         self.writer = writer
         self.out: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=qsize)
         self.subscribed = False
+        self.shows_board = False  # it has asked for the board: the app, which is where steps are seen
         self.closed = False
 
     def send(self, obj: dict[str, Any]) -> bool:
@@ -267,6 +273,10 @@ class ControlServer:
     @property
     def subscriber_count(self) -> int:
         return sum(1 for c in self._clients.values() if c.subscribed and not c.closed)
+
+    @property
+    def board_viewer_count(self) -> int:
+        return sum(1 for c in self._clients.values() if c.subscribed and c.shows_board and not c.closed)
 
     # ------------------------------------------------------------------ connections
 
@@ -366,6 +376,8 @@ class ControlServer:
             c.subscribed = True
             c.send({"id": mid, "ok": True, "data": {"subscribed": True}})
             return
+        if cmd == "board_get":
+            c.shows_board = True
         args = {k: v for k, v in msg.items() if k not in ("id", "cmd")}
         try:
             data = await asyncio.wait_for(self.handler(cmd, args), self.command_timeout_s)

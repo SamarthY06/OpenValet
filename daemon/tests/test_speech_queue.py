@@ -166,6 +166,26 @@ async def test_tts_failure_skips_item(running: tuple[SpeechQueue, FakeTTS, FakeO
     assert out.spoken == ["Good sentence."]
 
 
+async def test_idle_is_told_when_the_last_line_never_played() -> None:
+    """Whoever waits for the voice to go quiet (a board step) must not wait on a line that failed."""
+    tts = FakeTTS(delay=0.0)
+    idles: list[int] = []
+    q = SpeechQueue(tts, {"local": FakeOutput(tts, play_s=0.01)}, on_idle=lambda: idles.append(1))
+
+    async def boom(text: str) -> np.ndarray:
+        raise RuntimeError("kokoro crashed")
+
+    tts.synthesize = boom  # type: ignore[method-assign]
+    task = asyncio.create_task(q.run())
+    try:
+        q.set_current_turn(1)
+        q.say(1, "Never heard.", "answer")
+        await wait_until(lambda: idles == [1], msg="idle after a dropped line")
+        assert not q.speaking and q.pending(1) == 0
+    finally:
+        task.cancel()
+
+
 async def test_bounded_queue_sheds_low_priority() -> None:
     tts = FakeTTS()
     q = SpeechQueue(tts, {"local": FakeOutput(tts)}, maxsize=3)

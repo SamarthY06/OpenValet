@@ -25,7 +25,9 @@ from urllib.parse import urlparse
 
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
+from macd import board as board_mod
 from macd import config
+from macd.board import Board, BoardError
 from macd.brain.gate import ConfirmationGate
 from macd.brain.hooks import REASON_UNATTENDED, ActionFingerprint, MemoryCheck
 from macd.brain.memory import CONSOLIDATE_TARGET, KINDS, MemoryFile, grounded
@@ -510,6 +512,18 @@ def _run(argv: list[str], timeout: float = 20) -> subprocess.CompletedProcess[st
 # ----------------------------------------------------------------------------- the server
 
 
+def _board_done(op: dict[str, Any]) -> str:
+    """What the last step of a board call did, for the tool result."""
+    kind = op["op"]
+    if kind == "add":
+        return f"New: {op['block']['id']}."
+    if kind == "layer":
+        return f"Added to {op['id']}."
+    if kind == "erase":
+        return f"Erased {op['id']}."
+    return "Erased everything." if kind == "clear" else "Title set."
+
+
 class MacTools:
     """Owns the `mac` MCP server for one brain instance."""
 
@@ -531,7 +545,10 @@ class MacTools:
                  on_set_persona: SettingCallback | None = None,
                  task_api: TaskApi | None = None,
                  recent_user_text: Callable[[], str | list[str]] | None = None,
-                 unattended: Callable[[], bool] | None = None) -> None:
+                 unattended: Callable[[], bool] | None = None,
+                 board: Board | None = None,
+                 board_refusal: Callable[[int], str | None] | None = None,
+                 on_board: Callable[[int], None] | None = None) -> None:
         self.gate = gate
         self.current_turn = current_turn
         self.memory_check = memory_check  # (tool, args) -> (allowed, "grounded"|"handoff"|reason)
@@ -553,6 +570,10 @@ class MacTools:
         self.on_go_to_sleep = on_go_to_sleep  # () -> None | why not   (voice: stop listening)
         self.on_switch_workspace = on_switch_workspace  # (folder, mode) -> None | why not (chat, AG1)
         self.on_set_persona = on_set_persona  # (text) -> None | why not (chat, W9.4; after a bound yes)
+        # The board (voice, at the Mac): the tool exists only with the state it draws on.
+        self.board_state = board
+        self.board_refusal = board_refusal  # (turn_id) -> None | why nothing can be shown right now
+        self.on_board = on_board  # (seq, 0 if the call added nothing) -> the BOARD event that times steps to the voice
         # Scheduled tasks (DESIGN 9.2): the eight task_* tools exist only with an api. Mutating
         # ones are grounded in what the user said (recent_user_text), never in page text.
         self.task_api = task_api
@@ -695,6 +716,31 @@ class MacTools:
         if refused:
             return _err(f"Still listening: {refused}")
         return _ok("Going to sleep after this reply. Say goodbye in a few words; call no more tools.")
+
+    async def board(self, args: dict[str, Any]) -> ToolResult:
+        """Queue one step for the board. Nothing is shown here: the orchestrator makes it visible
+        as the next sentence starts. A refused call records nothing."""
+        assert self.board_state is not None
+        try:
+            ops, ignored = board_mod.parse_call(args)
+            turn = self.current_turn()
+            refused = "there is no conversation to show it in." if turn <= 0 else (
+                self.board_refusal(turn) if self.board_refusal is not None else None)
+            if refused:
+                raise BoardError(f"The board is not available: {refused}")
+            seq = self.board_state.offer(turn, *ops)
+        except BoardError as e:
+            seq, failed = 0, str(e)
+        else:
+            failed = ""
+        if self.on_board is not None:
+            self.on_board(seq)  # 0: the call is over and added nothing
+        if failed:
+            return _err(failed)
+        note = f"\nIgnored attributes (the board styles shapes itself): {', '.join(ignored)}." if ignored else ""
+        if any(name.startswith(("marker", "stroke-dash")) for name in ignored):
+            note += " For an arrowhead or dashes use class: arrow, dashed."
+        return _ok(f"{self.board_state.outline()} {_board_done(ops[-1])}{note}")
 
     async def switch_workspace(self, args: dict[str, Any]) -> ToolResult:
         folder = _clean(args.get("folder"))
@@ -988,6 +1034,21 @@ class MacTools:
             specs.append(("go_to_sleep", ("Stop listening until the wake word when the user tells you to go to "
                                           "sleep or stop listening for now."), {**obj, "properties": {}},
                           self.go_to_sleep))
+        if self.board_state is not None:
+            text = {"type": "string"}
+            specs.append(("board", (
+                "Put one thing on the board the user is looking at while you talk. Use exactly one of draw, "
+                "write or erase per call; it appears as you start your next sentence.\n"
+                f"draw: SVG shapes for one figure in a {board_mod.WIDTH} by {board_mod.HEIGHT} space (x right, "
+                f"y down), shapes only, no svg wrapper. Elements: {', '.join(board_mod.ELEMENTS)}. Plain numbers; "
+                "no colours or styles. Meaning goes in class: accent, accent2, muted (colour); soft (tinted "
+                "area), fill (solid); dashed, thick, thin; arrow (arrowhead at the end of a line or path). "
+                "With into set to a figure's id, adds a layer to that figure.\n"
+                "write: a short block of handwritten text; a line starting '# ' is a heading, '- ' a bullet.\n"
+                "erase: a block id, or all. title: the board's title, alone or with any of the above.\n"
+                "The result lists every block and its id."),
+                {**obj, "properties": {"draw": text, "write": text, "into": text, "erase": text, "title": text}},
+                self.board))
         if self.on_switch_workspace is not None:
             specs.append(("switch_workspace", (
                 "Call FIRST, before any other tool, when this request is unrelated to the current folder or "

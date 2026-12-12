@@ -63,6 +63,7 @@ from claude_agent_sdk import (
 )
 
 from macd import config
+from macd.board import Board
 from macd.brain import errors, mac_tools, memory, prompts
 from macd.brain.gate import (
     MAC_SEND_FILE,
@@ -102,7 +103,9 @@ from macd.contracts import (
 log = logging.getLogger(__name__)
 
 SAY_TOOL = "mcp__mac__say"
-_SILENT_TOOLS = {SAY_TOOL, CONFIRM_TOOL}
+BOARD_TOOL = "mcp__mac__board"
+_SILENT_TOOLS = {SAY_TOOL, CONFIRM_TOOL, BOARD_TOOL}
+_PLUGIN_DIR = Path(__file__).parent / "plugin"  # skills that ship with Mac; loaded with the board tool
 _SWITCH_TOOL = "mcp__mac__switch_workspace"
 HANDOFF_TURN = -1  # turn id of the silent session-handoff query (never emitted)
 PROBE_TURN = -2  # turn id of the silent connect_check probe query (never emitted)
@@ -333,7 +336,9 @@ class ClaudeBrain:
                  on_set_persona: mac_tools.SettingCallback | None = None,
                  unattended: Callable[[], bool] | None = None,
                  task_api: TaskApi | None = None,
-                 effort: str | None = None) -> None:
+                 effort: str | None = None,
+                 board: Board | None = None,
+                 board_refusal: Callable[[int], str | None] | None = None) -> None:
         self.cfg = cfg
         self.gate = gate
         self.chrome_status_cb = chrome_status_cb
@@ -372,6 +377,8 @@ class ClaudeBrain:
             on_rename = on_reset_voice = on_go_to_sleep = None
         if channel != "chat":
             on_set_persona = None  # set_persona exists only in chat profiles (W9.4)
+        if channel != "voice":
+            board = None  # the board is shown beside the voice, at the Mac
         self._never_chat_names = tuple(never_chat_names)
         self._ingest_all_tabs = whatsapp_ui_block  # keep tab hosts fresh for the M1 block
         self._fork_next = False  # the next connect resumes `_resume_next` as a fork
@@ -438,7 +445,8 @@ class ClaudeBrain:
                               on_go_to_sleep=on_go_to_sleep, on_set_persona=on_set_persona,
                               on_switch_workspace=self._on_switch_workspace if switch_workspace else None,
                               task_api=task_api, recent_user_text=self._user_text,
-                              unattended=lambda: is_unattended(self.hook.context))
+                              unattended=lambda: is_unattended(self.hook.context),
+                              board=board, board_refusal=board_refusal, on_board=self._on_board)
         # Tasks (DESIGN 9.3, 9.5): `unattended` (a scheduled run) is read by the gate per decision;
         # task_api gives the model the task_* tools (never for a task conv's own brain).
         self.hook.context = GateContext(
@@ -829,6 +837,13 @@ class ClaudeBrain:
         if turn and not self.is_cancelled(turn):
             self._emit(BrainEventKind.SAY, turn, text=text)
 
+    def _on_board(self, seq: int) -> None:
+        """mac.board queued a step: BOARD goes through the same queue as TEXT, so the orchestrator
+        sees it in order with the sentences around it."""
+        turn = self._current_turn()
+        if turn and not self.is_cancelled(turn):
+            self._emit(BrainEventKind.BOARD, turn, data={"seq": seq})
+
     def _on_confirm(self, summary: str, target: str, question: str = "", detail: str = "") -> None:
         self._release_desktop()  # W3.4: never hold the screen while a human decides
         turn = self._current_turn()
@@ -948,11 +963,12 @@ class ClaudeBrain:
         """Pure except for reading memory.md; callers run it in a thread."""
         cfg = self.cfg.brain
         env = {"ANTHROPIC_API_KEY": api_key} if api_key else {}
+        tool_names = {t.name for t in self.tools.tools()}
         persona = prompts.persona_prompt(self.cfg, browser_available=self.chrome_connected is not False,
                                          memory_path=self.memory_path, results_dir=self.results_dir,
                                          channel=self._channel, channel_note=self._channel_note,
                                          never_chat_names=self._never_chat_names,
-                                         tools={t.name for t in self.tools.tools()},
+                                         tools=tool_names,
                                          chat_persona=self._chat_persona, display_name=self._display_name,
                                          shared=self._chat_shared)
         system_prompt: dict[str, Any] = {"type": "preset", "preset": "claude_code", "append": persona}
@@ -984,6 +1000,8 @@ class ClaudeBrain:
             opts.fork_session = True  # never write into a session Mac did not create
         if cfg.auth == "claude_cli":
             opts.cli_path = default_cli_path(self.cfg)
+        if "board" in tool_names:
+            opts.plugins = [{"type": "local", "path": str(_PLUGIN_DIR)}]  # the whiteboard skill
         return opts
 
     def hook_matchers(self) -> dict[Any, list[HookMatcher]]:
@@ -1606,9 +1624,15 @@ class ClaudeBrain:
         if etype == "message_start":
             a.saw_delta = False
         elif etype == "content_block_start":
-            btype = (ev.get("content_block") or {}).get("type")
+            block = ev.get("content_block") or {}
+            btype = block.get("type")
             if btype == "text" and a.emitted_text:
                 self._emit(BrainEventKind.TEXT, a.turn_id, text="\n", data={"block_start": True})
+            elif btype == "tool_use" and block.get("name") == BOARD_TOOL:
+                # what was said before a board step is the explanation itself: speak it, and let
+                # the app show that something is being drawn
+                self._emit(BrainEventKind.TEXT, a.turn_id, text="", data={"speak_held": True})
+                self._emit(BrainEventKind.BOARD, a.turn_id, data={"phase": "drawing"})
             elif btype == "tool_use":  # the text before this was a step line, not the answer
                 self._emit(BrainEventKind.TEXT, a.turn_id, text="", data={"tool_follows": True})
         elif etype == "content_block_delta":

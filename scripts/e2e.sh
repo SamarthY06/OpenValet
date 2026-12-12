@@ -19,7 +19,8 @@ MAC_HOME="$H" python3 "$ROOT/scripts/fake_daemon.py" --timeout 30 --amp "${E2E_A
 FAKE=$!
 sleep 0.5
 # Exec the bundle's binary directly (bundle identity/Info.plist still apply) so we know its PID.
-MAC_HOME="$H" MAC_LOG_DIR="$H/logs" MAC_SUPERVISE=0 MAC_NO_ONBOARDING=1 MAC_NO_HUD=1 MAC_AEC_IDLE_S=3 MAC_E2E=1 \
+# MAC_E2E_BOARD=1: the board page is loaded off screen and fed the fake daemon's board; no window shows.
+MAC_HOME="$H" MAC_LOG_DIR="$H/logs" MAC_SUPERVISE=0 MAC_NO_ONBOARDING=1 MAC_NO_HUD=1 MAC_AEC_IDLE_S=3 MAC_E2E=1 MAC_E2E_BOARD=1 \
   "$APP/Contents/MacOS/Mac" >"$H/app.out" 2>&1 &
 APP_PID=$!
 rc=0; wait "$FAKE" || rc=$?
@@ -34,6 +35,15 @@ if grep -q "main thread is not responding" "$H/logs/app.log" && grep -Eq "main t
   echo "  PASS watchdog: stall logged with its length, stack sample saved"
 else
   echo "  FAIL watchdog: stall not logged or no stack sample"; exit 1
+fi
+# Board and live transcript: what Mac said was counted (never logged), and the page ended up with
+# the fake daemon's three blocks and eight shapes, with nothing left of its hostile layer.
+board="$(grep "board rendered" "$H/logs/app.log" | tail -1 | sed 's/.*board rendered/board rendered/')"
+if grep -Eq "spoken [0-9]+ chars" "$H/logs/app.log" && [[ $board == "board rendered blocks=3 elements=8 scripts=0 foreign=0 unsafe=0" ]] \
+   && ! grep -Eq "sunny and 21|Weather" "$H/logs/app.log"; then
+  echo "  PASS board: $board"
+else
+  echo "  FAIL board: ${board:-no \"board rendered\" line} (or no \"spoken N chars\" line, or content in the log)"; exit 1
 fi
 
 kill -TERM "$APP_PID" 2>/dev/null || true  # part 1's app (it holds the microphone); part 2 starts its own
