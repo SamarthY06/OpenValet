@@ -1187,7 +1187,8 @@ class TaskManager:
         if run.turn_uid and (not task.bound or run.status == "stopped"):
             await svc.ack(task.conv, run.turn_uid)  # never posted later by a `_resync`
         if run.status == "limit":
-            task.state = "waiting_limit"
+            if task.current is run:  # a "continue" or "stop" that landed meanwhile already moved the task on
+                task.state = "waiting_limit"
             await self._save()
             return
         task.last_run = self._summary(run)

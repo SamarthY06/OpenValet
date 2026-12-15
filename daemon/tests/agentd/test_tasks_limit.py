@@ -162,6 +162,31 @@ async def test_unbound_limit_goes_to_the_owner_chat_when_enabled_else_notice_onl
 # ----------------------------------------------------------------------------- continue and stop
 
 
+async def test_a_continue_that_lands_while_the_limited_run_is_closing_is_kept(env):
+    """The owner's "continue" can arrive after the limit message is out but before the run has
+    finished writing its history: the run closing must not put the task back to waiting."""
+    a, clock = env
+    a.scripts[CHAT] = lambda text: limit_error(1800, clock)
+    task = await create(a, IN_CHAT, schedule={"in_min": 1})
+    orig = a.tasks._append_history
+    answers: list[dict] = []
+
+    async def continue_first(t, run):
+        if run.status == "limit" and not answers:
+            answers.append(await a.tasks.call(IN_CHAT, "task_continue", {}))
+        await orig(t, run)
+
+    a.tasks._append_history = continue_first  # type: ignore[method-assign]
+    clock.advance(61)
+    a.tasks.tick()
+    await until(lambda: answers and task.id not in a.tasks._runs)
+    await history(a, task.id)
+    assert answers[0]["task"]["state"] == "queued"
+    assert task.state == "queued" and task.current.trigger == "continue" and task.current.status == "queued"
+    check(a)
+    assert tasks_json(a)["tasks"][task.id]["state"] == "queued"
+
+
 async def test_continue_resumes_the_same_session_and_is_idempotent(env):
     a, clock = env
     mode = ["ok"]

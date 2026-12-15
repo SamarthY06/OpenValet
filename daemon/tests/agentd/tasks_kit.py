@@ -104,7 +104,10 @@ async def settle(a: Agent, ticks: int = 1) -> None:
 
 
 async def finished(a: Agent, task: tk.TaskRecord, timeout: float = 5.0) -> None:
-    await until(lambda: task.current is None or task.state == "waiting_limit", timeout)
+    # `waiting_limit` is set as soon as the limit is seen, while the run is still posting its message
+    # and writing history: the run is over only when its coroutine is gone too.
+    await until(lambda: (task.current is None or task.state == "waiting_limit") and task.id not in a.tasks._runs,
+                timeout)
     await history(a, task.id)
     check(a)
 
