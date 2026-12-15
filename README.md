@@ -103,7 +103,8 @@ only: no polls, no buttons.
   ask. The token is minted when you say yes to the summary, is bound to that tool and
   destination, and the model never sees it. Prefer the model's own judgement? Set
   `confirm_outward = false` under `[brain]`: it then asks only when it thinks it should (once per
-  batch), and the hook blocks only dangerous actions.
+  batch), and the hook blocks only dangerous actions. WhatsApp chats have their own copy of this
+  setting, see [Configuration](docs/USAGE.md#configuration).
 - Secrets are never readable: `~/.ssh`, keychains, browser profiles, `~/.aws` and similar.
   Tools can write only Mac's own workspace and memory under `~/.mac-agent`; settings, tokens
   and the WhatsApp link are never readable or writable.

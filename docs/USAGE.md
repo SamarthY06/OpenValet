@@ -162,6 +162,18 @@ Notable keys: `wake.phrases` (default `["hey mac", "ok mac"]`), `brain.confirm_o
 (`["user"]` loads your own `~/.claude` MCP servers, skills and plugins into Mac; `[]` isolates),
 `results_dir` (`~/Documents/Mac`), `remote.enabled`.
 
+That file covers voice. WhatsApp chats read their own copy of the `[brain]` keys from a
+`[chat_brain]` section in `~/.mac-agent/agent/config.toml` (not created for you; anything missing
+keeps its default). For example, to stop Mac asking for a yes before each send in chats:
+
+```toml
+[chat_brain]
+confirm_outward = false
+```
+
+Restart the background services (`scripts/services.sh restart`) for it to apply. Scheduled runs
+with nobody watching still never send or post by themselves.
+
 ## Screen off, screen locked
 
 Mac keeps listening with the display off or the screen locked (it runs in your user session, not
