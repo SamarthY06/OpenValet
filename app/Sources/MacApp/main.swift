@@ -513,6 +513,23 @@ if CommandLine.arguments.contains("--unregister-login-item") {
     exit(0)
 }
 
+// One app per MAC_HOME. A second copy (an old build opened by mistake, say) would connect to the
+// same daemon and the two would take the audio link from each other several times a second, so
+// neither hears nor speaks. The lock is held for the life of the process; a copy that cannot get
+// it within a few seconds (long enough for a relaunch to see the old one go) quits.
+let appLock: Int32 = {
+    try? FileManager.default.createDirectory(at: Paths.runDir, withIntermediateDirectories: true)
+    let fd = open(Paths.runDir.appendingPathComponent("app.lock").path, O_CREAT | O_RDWR, 0o600)
+    guard fd >= 0 else { return -1 }  // cannot tell: start anyway
+    for _ in 0..<25 {
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+        usleep(200_000)
+    }
+    Log.warn("another copy of the app is already running for \(Paths.home.path); quitting this one", "app")
+    Log.flush()
+    exit(0)
+}()
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

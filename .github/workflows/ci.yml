@@ -1,14 +1,19 @@
 name: CI
 
+# Docs, videos and images change nothing these jobs test, so a push of only those starts no run.
 on:
   push:
     branches: [main]
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE"]
   pull_request:
     branches: [main]
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE"]
 
+# A newer push to a pull request replaces its older run. On main every commit keeps its own run:
+# a run cancelled by the next push shows up as a failed commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
