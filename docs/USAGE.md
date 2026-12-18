@@ -320,6 +320,80 @@ offered. The `chats` commands need the services running (`scripts/services.sh in
 talk to Mac's agent with a token the services make at each start
 (`~/.mac-agent/run/app-token`, readable only by you).
 
+## WhatsApp
+
+Mac links to your own WhatsApp as a linked device, like WhatsApp Web.
+
+```bash
+cd ~/OpenValet
+scripts/mac whatsapp link          # scan the QR code with your phone, then pick groups
+scripts/services.sh install        # run it in the background, at every login
+scripts/mac chats add "Family"     # add another group later
+```
+
+In a group, only your own messages that start with "Mac" are requests ("Mac, find me 20 jobs").
+"Mac, stop" stops the current task; "Mac, stop everything" also ends background work and starts a
+fresh session.
+Reply to any of Mac's messages and the prefix is not needed. It reads the group's last 50
+messages (8,000 characters at most) so it can follow the conversation; those go to Claude as
+context and are never treated as instructions. Each group has its own persona and permissions
+(`scripts/mac chats deny "Family" Chrome, the web`, `chats off`, `chats remove`), and a
+never-list of chats Mac will never read or write (`never_chats` in the chat config). Plain text
+only: no polls, no buttons.
+
+## Safety in detail
+
+- Irreversible actions wait for your yes to a summary of that exact action. The model can only
+  ask. The token is minted when you say yes to the summary, is bound to that tool and
+  destination, and the model never sees it. Prefer the model's own judgement? Set
+  `confirm_outward = false` under `[brain]`: it then asks only when it thinks it should (once per
+  batch), and the hook blocks only dangerous actions. WhatsApp chats have their own copy of this
+  setting, see [Configuration](#configuration).
+- Secrets are never readable: `~/.ssh`, keychains, browser profiles, `~/.aws` and similar.
+  Tools can write only Mac's own workspace and memory under `~/.mac-agent`; settings, tokens
+  and the WhatsApp link are never readable or writable.
+- In WhatsApp, only your own messages are requests. Everyone else's are context.
+- The gate is a rule-based filter, not a sandbox. Add only groups whose members you trust, and
+  deny writing files where you do not need it.
+
+## Updates
+
+```bash
+cd ~/OpenValet
+git pull && ./install.sh           # the app and the Python environment (the one-liner also pulls)
+scripts/services.sh update         # the background WhatsApp services
+scripts/services.sh rollback       # back to the commit that ran before
+scripts/mac status                 # what is running, and whether WhatsApp is connected
+```
+
+The services run a frozen copy of a commit, so editing the repo never changes what runs.
+A restart during a task is not a loss: the request is picked up again in the same session, with
+a note to Claude to continue rather than start over.
+
+## Your data
+
+Everything lives on your Mac, never in git: settings, memory and the WhatsApp link in
+`~/.mac-agent/`, secrets in the Keychain, logs in `~/Library/Logs/Mac/` (no message text).
+Audio never leaves your Mac, unless you turn on the optional phone feature, which relays audio
+through LiveKit. Your requests and what Mac reads for them go to Anthropic as part of your
+Claude session.
+
+Mac runs your installed `claude` with your own login. Anthropic's Agent SDK terms say
+third-party products may not offer claude.ai login to their users without approval; Mac is an
+open-source tool you install on your own machine with your own account, and if you distribute
+a build to others, read those terms. An API key works too (`auth = "api_key"`, see
+[Authentication](#authentication)).
+
+## Uninstall
+
+```bash
+cd ~/OpenValet
+scripts/services.sh uninstall      # stop the background services
+./install.sh --uninstall           # remove the app, settings and (if you say so) data
+```
+
+Then delete `~/OpenValet`. To unlink WhatsApp, remove this Mac under Settings, Linked devices in WhatsApp on your phone.
+
 ## License
 
 MIT, see [LICENSE](../LICENSE). Speech models carry their own licenses (sherpa-onnx: Apache-2.0;
