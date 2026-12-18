@@ -11,9 +11,9 @@ say yes.
 
 The project is OpenValet; the assistant answers to Mac.
 
-<a href="https://github.com/SamarthY06/OpenValet/blob/main/docs/media/openvalet-demo.mp4"><img src="docs/media/openvalet-demo-poster.png" alt="OpenValet demo: Mac explains the page on screen, writes a note, shows it and opens Kiro, by voice" width="100%"></a>
+<a href="https://github.com/SamarthY06/OpenValet/blob/main/docs/media/openvalet-tutor-demo.mp4"><img src="docs/media/openvalet-tutor-demo-poster.jpg" alt="OpenValet demo: Mac teaches how a request reaches FastAPI, drawing on a board while it explains by voice" width="100%"></a>
 
-*70-second demo, sound on: Mac reads the page you are on, writes it up in Notes, shows it and opens an app, and you talk over it whenever you like. The working stretches are sped up and the voices are re-voiced from the session log.*
+*Four-minute demo, sound on: ask Mac how a request travels through the Linux kernel, sockets, Uvicorn and FastAPI, and it draws on the board while it explains. You can interrupt with a question whenever you like. A real session, uncut; only the voice levels are evened out.*
 
 ## Quickstart
 
