@@ -11,11 +11,11 @@ say yes.
 
 The project is OpenValet; the assistant answers to Mac.
 
-<a href="https://github.com/SamarthY06/OpenValet/blob/main/docs/media/openvalet-tutor-demo.mp4"><img src="docs/media/openvalet-tutor-demo-poster.jpg" alt="OpenValet demo: Mac teaches how a request reaches FastAPI, drawing on a board while it explains by voice" width="100%"></a>
+https://github.com/user-attachments/assets/9546e775-8517-4e08-9856-7d4046ce1c8d
 
 *Four-minute demo, sound on: ask Mac how a request travels through the Linux kernel, sockets, Uvicorn and FastAPI, and it draws on the board while it explains. You can interrupt with a question whenever you like. A real session, uncut; only the voice levels are evened out.*
 
-<a href="https://github.com/SamarthY06/OpenValet/blob/main/docs/media/openvalet-projector-demo.mp4"><img src="docs/media/openvalet-projector-demo-poster.jpg" alt="OpenValet demo: controlling a projector by voice, opening YouTube, playing a song, pausing, opening Netflix" width="100%"></a>
+https://github.com/user-attachments/assets/932694c3-8ba6-48a8-a8d8-81af0b13c1b5
 
 *Second demo, sound on: controlling a projector by voice. "Open YouTube and play a song", pause, open Netflix, back to the home screen. Device control comes from the [connectors](https://github.com/SamarthY06/connectors) hub.*
 
