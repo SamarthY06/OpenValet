@@ -730,6 +730,9 @@ async def test_e2e_with_a_real_agentd_process(short_root: Path, tmp_path: Path) 
                        backoff=(0.05,))
         await r.start()
         await until(r.client.connected.is_set, timeout=10)
+        # connected is not ready: the chat's settings load just after, and a message for a chat
+        # the runner does not know yet is ignored (the real channel delivers none before that)
+        await until(lambda: CHAT_ID in r.profiles, timeout=10)
         await ch.inject("hello", chat_id=CHAT_ID, msg_id="e2e1")
         await until(lambda: ch.reactions.get("e2e1", [""])[-1] == "✅", timeout=10)
         assert [m.text for m in ch.sent()] == ["Mac · Okay."]
