@@ -15,6 +15,10 @@ The project is OpenValet; the assistant answers to Mac.
 
 *Four-minute demo, sound on: ask Mac how a request travels through the Linux kernel, sockets, Uvicorn and FastAPI, and it draws on the board while it explains. You can interrupt with a question whenever you like. A real session, uncut; only the voice levels are evened out.*
 
+<a href="https://github.com/SamarthY06/OpenValet/blob/main/docs/media/openvalet-projector-demo.mp4"><img src="docs/media/openvalet-projector-demo-poster.jpg" alt="OpenValet demo: controlling a projector by voice, opening YouTube, playing a song, pausing, opening Netflix" width="100%"></a>
+
+*Second demo, sound on: controlling a projector by voice. "Open YouTube and play a song", pause, open Netflix, back to the home screen. Device control comes from the [connectors](https://github.com/SamarthY06/connectors) hub.*
+
 ## Quickstart
 
 You need an Apple Silicon Mac on macOS 14 or newer, [Claude Code](https://code.claude.com/docs/en/quickstart)
