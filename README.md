@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/9546e775-8517-4e08-9856-7d4046ce1c8d
 
 *Demo 1, sound on: ask Mac how a request reaches a server, and it draws on a board while it explains. Interrupt whenever you like.*
 
-https://github.com/user-attachments/assets/932694c3-8ba6-48a8-a8d8-81af0b13c1b5
+https://github.com/user-attachments/assets/c1c7072c-8d54-498f-97c7-fa164fd34aa8
 
 *Demo 2, sound on: a projector controlled by voice, through the [connectors](https://github.com/SamarthY06/connectors) hub.*
 
