@@ -38,6 +38,7 @@ final class VoicePanel {
             w.setContentSize(size)  // after assigning the controller, or the window collapses to 0x0
             w.center()
             window = w
+            ClosedWindow.drop(w) { [weak self, weak w] in if self?.window === w { self?.window = nil } }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

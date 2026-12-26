@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Notices when the main thread stops answering and records what it was doing.
@@ -51,6 +52,7 @@ final class MainThreadWatchdog: @unchecked Sendable {
         guard !reported, Self.seconds(since: since) >= limit else { return }
         reported = true
         Log.warn("main thread is not responding", "watchdog")
+        Log.info("windows at the stall: " + Self.windows(), "watchdog")
         if lastSample.map({ Self.seconds(since: $0) >= sampleEvery }) ?? true {
             lastSample = .now()
             sample()
@@ -62,6 +64,22 @@ final class MainThreadWatchdog: @unchecked Sendable {
         guard reported else { return }
         reported = false
         Log.warn(String(format: "main thread is back after %.1f s", Self.seconds(since: at)), "watchdog")
+    }
+
+    /// This app's windows as the window server sees them (safe off the main thread): the window's
+    /// own title, its size, and whether it is on screen. A stall is the main thread waiting for the
+    /// window server to show a redraw, so which window was not on screen is the first thing to know.
+    private static func windows() -> String {
+        let pid = Int(ProcessInfo.processInfo.processIdentifier)
+        let all = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]) ?? []
+        let mine = all.filter { ($0[kCGWindowOwnerPID as String] as? Int) == pid }
+        return mine.map { w in
+            let b = w[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            let name = (w[kCGWindowName as String] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "untitled"
+            let on = (w[kCGWindowIsOnscreen as String] as? Bool) == true
+            return "\(name) \(b["Width"] ?? 0)x\(b["Height"] ?? 0) layer \(w[kCGWindowLayer as String] ?? 0) "
+                + (on ? "on screen" : "off screen") + " alpha \(w[kCGWindowAlpha as String] ?? 1)"
+        }.joined(separator: "; ")
     }
 
     /// `/usr/bin/sample <pid> 1 50`: one second, a stack every 50 ms, written by `sample` itself.

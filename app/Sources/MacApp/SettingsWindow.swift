@@ -304,6 +304,7 @@ final class SettingsWindow {
             w.setContentSize(NSSize(width: 680, height: 560))
             w.center()
             window = w
+            ClosedWindow.drop(w) { [weak self, weak w] in if self?.window === w { self?.window = nil } }
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)

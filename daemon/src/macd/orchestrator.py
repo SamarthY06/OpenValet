@@ -1041,7 +1041,8 @@ class Orchestrator:
         turn.tasks.spawn(self.brain.steer(turn.id, text), "steer")
 
     async def _cancel_turn(self, turn: Turn, reason: str, *, speak: bool, keep_windows: bool = False) -> None:
-        """`keep_windows`: a new turn follows at once (merge, barge-in): keep a capture in flight."""
+        """`keep_windows`: a new turn follows at once (merge, barge-in): keep a capture in flight,
+        and show the board steps this turn had queued. A stop or a reset drops them instead."""
         if self.turn is not turn:
             return
         self.turn = None
@@ -1051,6 +1052,8 @@ class Orchestrator:
         self._barge_clear()
         self.speech.cancel_turn(turn.id)
         self._cut_note = self._cut_note_for(turn)
+        if keep_windows:  # interrupted, and the conversation goes on: what was drawn for it still appears,
+            self._board_apply(turn, turn.board_seq)  # so the board is what the brain was told it is
         self._board_drop(turn.id)
         if not keep_windows and self._turn_window is not None:
             self._close_windows()

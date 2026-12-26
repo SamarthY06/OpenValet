@@ -267,15 +267,29 @@ async def test_stop_drops_the_steps_and_the_next_ask_says_how_many(slow: Rig) ->
     assert slow.orch._board_dropped == 0  # told once
 
 
-async def test_a_merged_request_drops_the_steps_and_says_so(slow: Rig) -> None:
-    tid = await start_turn(slow, "draw a house", [pause()])
-    step(slow, tid, write="for the first half of the request")
+async def test_a_merged_request_shows_the_steps_already_drawn(slow: Rig) -> None:
+    tid = await quiet_turn(slow)
+    say_now(slow, tid, FIRST)
+    await playing(slow, FIRST)
+    step(slow, tid, write="for the first half of the request")  # waits for a sentence that will never play
     await wait_until(lambda: slow.orch.turn.board_seq == 1)
-    slow.scripts["draw a house with a red roof"] = [pause()]
+    assert board_events(slow) == []
     await slow.orch._merge(slow.orch.turn, "with a red roof", "local", 0.0)
     await wait_until(lambda: len(slow.brain.asks) == 2)
-    assert slow.brain.asks[-1] == (tid + 1, board_note(1, "Board: empty.") + " draw a house with a red roof")
-    await wait_until(lambda: not slow.speech.speaking)
+    assert "board step" not in slow.brain.asks[-1][1]  # nothing was lost, so nothing to tell
+    assert [e["op"] for e in board_events(slow)] == ["add"]
+    assert slow.orch.board.pending == 0 and slow.orch._board_dropped == 0
+    assert len(slow.orch.board.snapshot()["blocks"]) == 1
+
+
+async def test_a_step_that_finishes_after_the_interruption_is_dropped_and_said(slow: Rig) -> None:
+    tid = await quiet_turn(slow)
+    say_now(slow, tid, FIRST)
+    await playing(slow, FIRST)
+    await slow.orch._merge(slow.orch.turn, "with a red roof", "local", 0.0)
+    await wait_until(lambda: len(slow.brain.asks) == 2)
+    step(slow, tid, write="too late: it could land on top of the new reply")
+    await wait_until(lambda: slow.orch._board_dropped == 1)
     assert board_events(slow) == [] and slow.orch.board.pending == 0
 
 
