@@ -1,0 +1,31 @@
+name: CI retry
+
+# GitHub sometimes has no macOS runner free and cancels a job it never started ("The job was not
+# acquired by Runner"). Nothing was tested, yet the commit shows as failed. When a CI run ends with
+# a cancelled job, start those jobs again, up to five attempts. A job whose tests failed is left alone.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    name: Rerun jobs that never got a runner
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun cancelled jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          cancelled=$(gh api "repos/$REPO/actions/runs/$RUN/jobs" -q '[.jobs[] | select(.conclusion == "cancelled")] | length')
+          echo "cancelled jobs: $cancelled"
+          if [ "$cancelled" -gt 0 ]; then
+            sleep 120  # give the queue a moment before asking again
+            gh run rerun "$RUN" --repo "$REPO" --failed
+          fi
