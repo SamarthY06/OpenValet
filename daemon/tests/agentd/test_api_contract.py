@@ -718,3 +718,11 @@ async def test_chat_brain_reporting_back_after_a_background_task_is_a_new_turn(a
     assert ev["turn_uid"] != uid
     assert (await c.event("done"))["turn_uid"] == ev["turn_uid"]
     assert conv.running() is None and conv.record.running is None
+    # the CLI restarted (idle shutdown) and numbers its queries from the start again: the same brain
+    # id is a new turn with a new uid, or chatd takes it for one it already showed and posts nothing
+    await conv.brain._out.put(BrainEvent(BrainEventKind.TEXT, wake, text="Found 2 more."))
+    await conv.brain._out.put(BrainEvent(BrainEventKind.DONE, wake))
+    again = await c.event("text", pred=lambda e: e["text"] == "Found 2 more.")
+    assert again["turn_uid"] not in (uid, ev["turn_uid"])
+    assert (await c.event("done"))["turn_uid"] == again["turn_uid"]
+    assert [u["answer"] for u in conv.record.unacked][-2:] == ["Found 3 roles.", "Found 2 more."]

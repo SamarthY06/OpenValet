@@ -1356,8 +1356,12 @@ class Service:
     def wake_turn(self, c: Conversation, internal: int) -> Turn:
         """The brain's own query (a background task finished): a turn with a new uid, so chatd
         adopts it and posts the answer as a new message."""
-        uid = s.turn_uid(self.boot, c.conv, AGENTD_EPOCH, internal)
-        t = Turn(internal, uid, AGENTD_EPOCH, internal, "", time.monotonic())
+        # The brain numbers its own queries from the start again each time its CLI restarts (ten idle
+        # minutes do it), so `internal` repeats within one boot. A repeated uid looks already shown
+        # to chatd, which then posts nothing: the uid takes agentd's own counter instead.
+        n = self.next_internal()
+        uid = s.turn_uid(self.boot, c.conv, AGENTD_EPOCH, n)
+        t = Turn(internal, uid, AGENTD_EPOCH, n, "", time.monotonic())
         t.in_brain = True
         c.uids.add(uid)
         c.turn = t
